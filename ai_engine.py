@@ -388,25 +388,11 @@ class AIEngine:
         print("  [ia] reply rejeitado após", MAX_TRIES, "tentativas — usando template fixo")
         return ""
 
+    BIO_SAFADA = "mlk gay 18+ tarado, viciado em pau, nude e brotheragem 🔥 manda nude q eu curto"
+
     def generate_bio(self, history=()):
-        """Gera uma bio nova e autêntica. "" se inválido."""
-        sys = persona_system(
-            BLUESKY_POLICY + " "
-            "Escreva uma bio curta (máx 120 caracteres) pro seu perfil, do jeito que um mlk de 18 escreve. "
-            "Sem hashtags, sem markdown, sem emojis demais (máx 2)."
-        )
-        user = "Escreva uma bio nova e original para meu perfil agora."
-        for _ in range(MAX_TRIES):
-            try:
-                raw = self._complete(sys, user, temperature=0.9)
-            except Exception as e:
-                print("  [ia] falha:", type(e).__name__, str(e)[:120])
-                raw = None
-            text = self._clean(raw or "")
-            if self._validate(text, 120, history):
-                return text
-        print("  [ia] bio rejeitada após", MAX_TRIES, "tentativas — mantém atual")
-        return ""
+        """Bio safada fixa do Caio, 18+ (78 caracteres). Não gera outra pra não perder a bio implantada."""
+        return self.BIO_SAFADA
 
     def generate_topic_post(self, topic, history=()):
         """Gera post comentando um assunto em alta. "" se inválido."""
