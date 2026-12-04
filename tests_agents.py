@@ -44,6 +44,13 @@ class FakeAI:
     def generate_bio(self, history=()):
         return "bio de teste"
 
+    def _is_hostile(self, text):
+        t = (text or "").lower()
+        return any(m in t for m in ("lixo", "idiota", "ninguém liga", "cala a boca"))
+
+    def generate_comeback(self, original, history=()):
+        return "calma, respira, que o show é meu e tu tá na plateia 🔥"
+
 
 class FakeClient:
     def __init__(self):
@@ -139,6 +146,37 @@ class TestEngagementAgent(unittest.TestCase):
     def test_autor_ja_interagido(self):
         agent = EngagementAgent(cfg=self.cfg, state={"authors_today": ["did:alvo"]})
         self.assertEqual(agent.should_follow("did:alvo")["action"], "skip")
+
+
+class TestComeback(unittest.TestCase):
+    def _agent(self, state=None, cfg=None):
+        return EngagementAgent(
+            client=FakeClient(), ai=FakeAI(),
+            cfg=cfg if cfg is not None else {"anti_spam": {}, "comeback": {"max_per_day": 20}},
+            state=state if state is not None else {})
+
+    def test_ataque_gera_comeback(self):
+        d = self._agent().maybe_comeback("seu lixo, ninguém liga pra você")
+        self.assertEqual(d["action"], "reply_comeback")
+        self.assertIn("plateia", d["text"])
+
+    def test_texto_amigavel_nao_gera_comeback(self):
+        d = self._agent().maybe_comeback("e aí mano, curti teu post!")
+        self.assertEqual(d["action"], "skip")
+
+    def test_teto_diario_bloqueia(self):
+        d = self._agent(state={"comebacks_today": 20}).maybe_comeback("seu lixo")
+        self.assertEqual(d["action"], "skip")
+
+    def test_sem_ia_nao_explode(self):
+        ag = EngagementAgent(client=FakeClient(), ai=None,
+                             cfg={"anti_spam": {}, "comeback": {"max_per_day": 20}}, state={})
+        d = ag.maybe_comeback("seu lixo")
+        self.assertEqual(d["action"], "skip")
+
+    def test_execute_inclui_comeback(self):
+        d = self._agent().execute(post={"text": "seu lixo, ninguém liga"})
+        self.assertEqual(d["comeback"]["action"], "reply_comeback")
 
 
 class TestGrowthAgent(unittest.TestCase):
