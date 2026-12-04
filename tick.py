@@ -1655,11 +1655,33 @@ def safe_post(texto, tag, img_prob=0.0):
                         print(f"  [voz-{tag}] áudio em vídeo anexado ao post")
         except Exception as e:
             print(f"  [erro voz-{tag}]", e)
+    labels = None
     if not voice_embed and img_prob > 0 and random.random() < img_prob:
-        raw = _gen_img(texto)
-        if raw:
+        # Agente de Imagem: tenta gerar via Pollinations (image_gen). Se voltar
+        # None (limite grátis, 503, filtro), cai pro Pillow (_gen_img) normal.
+        img_bytes = None
+        img_mime = "image/png"
+        is_nude = False
+        try:
+            from agents.image_agent import ImageAgent
+            _res = ImageAgent(client=client, ai=ai, cfg=cfg, state=state).generate_image(texto)
+            if _res and _res.get("path") and os.path.exists(_res["path"]):
+                with open(_res["path"], "rb") as _f:
+                    img_bytes = _f.read()
+                img_mime = "image/jpeg"
+                is_nude = bool(_res.get("nude"))
+                if is_nude:
+                    labels = ["porn"]  # post com nude vai com label de conteúdo adulto
+                print(f"  [img-{tag}] imagem gerada via Pollinations (nude={is_nude})")
+        except Exception as _e:
+            print(f"  [erro img-gen-{tag}]", _e)
+        if img_bytes is None:
+            raw = _gen_img(texto)
+            if raw:
+                img_bytes, img_mime = raw, "image/png"
+        if img_bytes:
             try:
-                blob = client.upload_blob(raw, "image/png")
+                blob = client.upload_blob(img_bytes, img_mime)
                 if blob and blob.get("blob"):
                     embed = {
                         "$type": "app.bsky.embed.images",
@@ -1671,7 +1693,7 @@ def safe_post(texto, tag, img_prob=0.0):
                 BSKY_CB.record_failure()
                 rate_stop(e)
     try:
-        client.create_post(texto, embed=embed)
+        client.create_post(texto, embed=embed, labels=labels)
         bump("posts")
         record_action()
         state["post_history"].append(texto)
