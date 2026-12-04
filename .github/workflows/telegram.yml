@@ -1,0 +1,31 @@
+name: telegram-bot
+
+on:
+  schedule:
+    - cron: "2,12,22,32,42,52 * * * *"
+      timezone: "America/Sao_Paulo"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [run-telegram]
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    if: github.event_name == 'schedule' || github.actor == 'LH434534'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar dependências de IA
+        run: pip install -U g4f pillow --quiet || pip install -U pillow --quiet || echo "sem pacote gratuito, segue fallback"
+
+      - name: Rodar bot do Telegram (IA sem censura)
+        env:
+          TZ: "America/Sao_Paulo"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_RUN_MINUTES: "8"
+          G4F: "1"
+        run: python3 telegram_bot.py
