@@ -53,11 +53,47 @@ class EngagementAgent(Agent):
             return {"action": "skip", "reason": "autor já interagido hoje"}
         return {"action": "follow", "reason": "dentro dos limites anti-spam"}
 
+    def maybe_comeback(self, post_text, author_did=None):
+        """Se o texto for um ataque ao bot, devolve a decisao de responder
+        com comeback viral (respeitando o teto diario do config). Se nao for
+        ataque, ou o teto estourou, ou nao gerou texto: skip."""
+        if not post_text:
+            return {"action": "skip", "reason": "sem texto"}
+        hostile = False
+        if self.ai is not None and hasattr(self.ai, "_is_hostile"):
+            hostile = bool(self.ai._is_hostile(post_text))
+        else:
+            t = post_text.lower()
+            hostile = any(m in t for m in (
+                "lixo", "otário", "otario", "idiota", "burro", "ridículo",
+                "nojento", "escroto", "babaca", "imbecil", "fdp", "vsf",
+                "vai se foder", "cala a boca", "ninguém liga", "cringe",
+            ))
+        if not hostile:
+            return {"action": "skip", "reason": "não é ataque"}
+        cfg = self.cfg.get("comeback", {}) or {}
+        if self._count("comebacks_today") >= int(cfg.get("max_per_day", 20)):
+            return {"action": "skip", "reason": "limite de comebacks do dia atingido"}
+        text = ""
+        if self.ai is not None and hasattr(self.ai, "generate_comeback"):
+            try:
+                text = self.ai.generate_comeback(post_text) or ""
+            except Exception:
+                text = ""
+        if not text:
+            return {"action": "skip", "reason": "sem comeback gerado"}
+        return {"action": "reply_comeback", "text": text,
+                "reason": "ataque detectado, resposta viral"}
+
     def execute(self, post=None, author_did=None):
+        post_text = ""
+        if isinstance(post, dict):
+            post_text = post.get("text", "") or ""
         decision = {
             "like": self.should_like(post),
             "reply": self.should_reply(post),
             "follow": self.should_follow(author_did),
+            "comeback": self.maybe_comeback(post_text, author_did),
             "limits": {
                 "max_likes_per_day": self.limits().get("max_likes_per_day"),
                 "max_replies_per_day": self.limits().get("max_replies_per_day"),
