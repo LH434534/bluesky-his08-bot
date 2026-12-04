@@ -538,11 +538,13 @@ class AIEngine:
 
     def generate_chat(self, message, history=()):
         """Resposta de chat livre (Telegram), sem repassar recusa do provedor.
-        System prompt compacto so com a VOZ do Caio (sem palavras-gatilho da
-        persona inteira). Tenta modelos G4F menos filtrados primeiro:
-        DeepSeek V3 e Llama 3.3 recusam bem menos roleplay adulto que o 'auto'
-        (que cai no GPT-4o); depois tenta o auto e o Pollinations text.
-        Se tudo falhar, devolve resposta curta no personagem, nunca a recusa."""
+        TEMPO REAL: dispara os 3 modelos G4F EM PARALELO (deepseek-v3 e
+        llama-3.3-70b recusam menos roleplay adulto que o 'auto'/GPT-4o) e
+        pega a primeira resposta valida que chegar — antes era sequencial e
+        uma mensagem podia levar 65s. Teto ~30s por mensagem. Depois tenta
+        o Pollinations text. Se tudo falhar, dodge no personagem, nunca a
+        recusa. System prompt compacto so com a VOZ do Caio (sem as
+        palavras-gatilho da persona inteira)."""
         sys = (
             "Você é o Caio, mlk gay brasileiro de 18 anos, falando no Telegram. "
             "Você fala exatamente como um mlk de 18 digita no celular: gírias "
@@ -555,18 +557,37 @@ class AIEngine:
         )
         hist = "\n".join(f"{a}: {t}" for a, t in (history or [])[-6:])
         user = (f"Histórico:\n{hist}\n" if hist else "") + f"A pessoa disse: \"{message[:500]}\"\nResponda como o Caio:"
-        # modelos menos filtrados primeiro; 'auto' por ultimo no G4F
-        for model, tmo in (("deepseek-v3", 20), ("llama-3.3-70b", 20), ("auto", 25)):
+        import threading, time as _time
+        order = ("deepseek-v3", "llama-3.3-70b", "auto")
+        timeouts = {"deepseek-v3": 20, "llama-3.3-70b": 20, "auto": 25}
+        got = {}
+
+        def _try(model):
             try:
-                raw = self._g4f_call(model, sys, user, timeout_s=tmo)
+                raw = self._g4f_call(model, sys, user, timeout_s=timeouts[model])
             except Exception as e:
                 print("  [ia] falha:", type(e).__name__, str(e)[:120])
                 raw = None
             text = self._clean(raw or "")
             if text and len(text) >= 2 and not self._is_refusal(text):
-                return text[:2000]
-            if text and self._is_refusal(text):
-                print(f"  [ia] modelo {model} recusou, tentando proximo")
+                got[model] = text
+            elif text and self._is_refusal(text):
+                print(f"  [ia] modelo {model} recusou")
+
+        threads = [threading.Thread(target=_try, args=(m,), daemon=True) for m in order]
+        for t in threads:
+            t.start()
+        deadline = _time.time() + 30
+        while _time.time() < deadline:
+            for m in order:
+                if m in got:
+                    return got[m][:2000]
+            if not any(t.is_alive() for t in threads):
+                break
+            _time.sleep(0.3)
+        for m in order:
+            if m in got:
+                return got[m][:2000]
         alt = self._complete_pollinations(sys, user)
         alt = self._clean(alt or "")
         if alt and len(alt) >= 2 and not self._is_refusal(alt):
