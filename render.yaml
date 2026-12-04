@@ -1,0 +1,14 @@
+services:
+  - type: worker
+    name: bsky-caio-bot
+    env: python
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 daemon.py
+    envVars:
+      - key: BSKY_HANDLE
+        sync: false
+      - key: BSKY_APP_PASSWORD
+        sync: false
+      - key: TZ
+        value: America/Sao_Paulo
