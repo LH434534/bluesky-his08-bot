@@ -400,5 +400,16 @@
     "agents": {
         "enabled": true,
         "note": "Sistema multi-agente em agents/: content, engagement, growth, dm, voice, coordenados por MultiAgentCoordinator no fim do tick."
+    },
+    "image_gen": {
+        "enabled": true,
+        "provider": "pollinations",
+        "model": "flux",
+        "width": 768,
+        "height": 1024,
+        "prob": 0.3,
+        "nude_prob": 0.3,
+        "max_per_day": 5,
+        "note": "Pollinations.ai gratis, sem key, sem baixar modelo. GPT-2 e texto, nao gera imagem, por isso o gerador e Pollinations (difusao). Tier gratis limitado (~1 imagem/45s por IP, 503 quando lotado); se falhar, o bot cai pro Pillow. O filtro do proprio Pollinations decide o que aceita gerar; nude e da persona adulta 18+ do Caio, post vai com label adulto."
     }
 }
