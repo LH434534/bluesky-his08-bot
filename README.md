@@ -1,6 +1,6 @@
 # bluesky-his08-bot
 
-Autonomous Bluesky bot that operates the account **[@his08.bsky.social](https://bsky.app/profile/his08.bsky.social)** on its own. No VPS, no always-on process: GitHub Actions is the scheduler, the repository is the state store.
+Autonomous Bluesky bot that operates the account **[@caiobbi.bsky.social](https://bsky.app/profile/caiobbi.bsky.social)** on its own. No VPS, no always-on process: GitHub Actions is the scheduler, the repository is the state store.
 
 Every run (cron, 15 min) the bot behaves like the account owner:
 
