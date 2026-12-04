@@ -18,6 +18,7 @@ Uso:
   ai.generate_post(history=...)      # gera um post (str) — "" se falhar na validação
   ai.generate_reply(text, history=...) # gera resposta (str) — "" se falhar
 """
+import base64
 import json
 import os
 import re
@@ -489,6 +490,51 @@ class AIEngine:
         except Exception as e:
             print("  [ia] pollinations falhou:", type(e).__name__, str(e)[:120])
             return None
+
+    def describe_image(self, path, timeout_s=60):
+        """Descreve uma imagem em 1 frase curta em PT, usando visao do G4F
+        (gpt-4o, gratis). Retorna a descricao ou None. Usado pelo Telegram
+        pra o Caio 'ver' figurinha, GIF, video (frame) e foto."""
+        try:
+            from PIL import Image
+            import io
+            img = Image.open(path)
+            img.thumbnail((768, 768))
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=80)
+            b64 = base64.b64encode(buf.getvalue()).decode()
+        except Exception as e:
+            print("  [visao] nao abriu imagem:", type(e).__name__, str(e)[:100])
+            return None
+        try:
+            from g4f.client import Client as G4FClient
+        except ImportError:
+            return None
+        import threading
+        box = {}
+
+        def _call():
+            try:
+                client = G4FClient()
+                resp = client.chat.completions.create(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": [
+                        {"type": "text", "text": "Descreva essa imagem em 1 frase curta em português, só o que tem nela, direto."},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ]}],
+                    web_search=False,
+                )
+                box["ok"] = resp.choices[0].message.content
+            except Exception as e:
+                box["err"] = e
+
+        t = threading.Thread(target=_call, daemon=True)
+        t.start()
+        t.join(timeout=timeout_s)
+        if t.is_alive() or "err" in box:
+            print("  [visao] falhou:", type(box.get("err", TimeoutError())). __name__ if "err" in box else "timeout")
+            return None
+        return self._clean(box.get("ok") or "") or None
 
     def generate_chat(self, message, history=()):
         """Resposta de chat livre (Telegram), sem repassar recusa do provedor.
