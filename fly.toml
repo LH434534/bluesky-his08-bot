@@ -1,0 +1,12 @@
+app = "bsky-caio-bot"
+primary_region = "gru"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+[processes]
+  app = "python3 daemon.py"
