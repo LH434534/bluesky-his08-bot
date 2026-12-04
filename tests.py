@@ -222,8 +222,8 @@ def make_bsky_stub(log):
             log.append(("follow", did))
             return {}
 
-        def create_post(self, text, embed=None):
-            log.append(("post", text))
+        def create_post(self, text, embed=None, labels=None):
+            log.append(("post", text, labels))
             return {"uri": "at://new"}
 
         def get_follows(self, did, limit=100):
