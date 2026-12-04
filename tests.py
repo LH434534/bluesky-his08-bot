@@ -138,12 +138,32 @@ class TestBlueskyAgent(unittest.TestCase):
             self.assertTrue(hasattr(self.client, m), f"falta {m}")
 
     def test_update_profile_payload(self):
-        self.client._req = mock.Mock(return_value={})
+        calls = []
+
+        def fake_req(path, payload=None, method="GET"):
+            calls.append((path, payload, method))
+            if "getRecord" in path:
+                return {"value": {
+                    "$type": "app.bsky.actor.profile",
+                    "displayName": "Caio Gabriel \U0001f525",
+                    "description": "bio velha",
+                    "avatar": {"$type": "blob", "ref": {"$link": "abc"}},
+                }}
+            return {}
+
+        self.client._req = fake_req
         self.client.update_profile(description="nova bio")
-        args, kwargs = self.client._req.call_args
-        self.assertEqual(args[0], "/app.bsky.actor.profile")
-        self.assertEqual(kwargs["method"], "PUT")
-        self.assertEqual(args[1], {"description": "nova bio"})
+        self.assertEqual(len(calls), 2)
+        put_path, put_payload, put_method = calls[1]
+        self.assertEqual(put_path, "/com.atproto.repo.putRecord")
+        self.assertEqual(put_method, "POST")
+        self.assertEqual(put_payload["repo"], "did:test")
+        self.assertEqual(put_payload["collection"], "app.bsky.actor.profile")
+        self.assertEqual(put_payload["rkey"], "self")
+        self.assertEqual(put_payload["record"]["description"], "nova bio")
+        # preserva o que já existia no perfil
+        self.assertEqual(put_payload["record"]["displayName"], "Caio Gabriel \U0001f525")
+        self.assertIn("avatar", put_payload["record"])
 
     def test_follow_payload(self):
         self.client._req = mock.Mock(return_value={})
