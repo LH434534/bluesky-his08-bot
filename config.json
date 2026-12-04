@@ -112,10 +112,10 @@
     "comment_replies": {
         "enabled": true,
         "include_mentions": true,
-        "max_per_tick": 2,
+        "max_per_tick": 3,
         "max_per_day": 10,
-        "max_per_hour": 4,
-        "reply_prob": 0.85,
+        "max_per_hour": 6,
+        "reply_prob": 0.95,
         "max_thread_replies": 1,
         "notify_limit": 50
     },
@@ -154,36 +154,36 @@
         ],
         "search_limit": 15,
         "min_like_count": 1,
-        "reply_in_search_prob": 0.35,
+        "reply_in_search_prob": 0.5,
         "follow_back": true,
-        "follow_back_prob": 0.8,
-        "follow_back_max_per_tick": 2,
+        "follow_back_prob": 0.9,
+        "follow_back_max_per_tick": 3,
         "follow_back_max_per_day": 8,
         "follow_back_max_per_hour": 3,
         "like_back": true,
-        "like_back_prob": 0.7,
-        "like_back_max_per_tick": 3,
+        "like_back_prob": 0.85,
+        "like_back_max_per_tick": 4,
         "like_back_max_per_day": 12,
         "like_back_max_per_hour": 5,
-        "like_comment_prob": 0.5,
+        "like_comment_prob": 0.7,
         "fan_feed_limit": 6
     },
     "autonomy": {
         "trending_enabled": true,
         "trending_feed": "at://did:plc:z72i7hdynmk6r22z27h6tv6ah/app.bsky.feed.generator/whats-hot",
-        "trending_post_prob": 0.9,
-        "extra_post_prob": 0.8,
+        "trending_post_prob": 0.95,
+        "extra_post_prob": 0.9,
         "bio_daily_prob": 0.9,
         "avatar_daily_prob": 0.35,
-        "follow_prob": 0.2,
-        "max_likes_per_tick": 6,
-        "max_replies_per_tick": 3
+        "follow_prob": 0.25,
+        "max_likes_per_tick": 8,
+        "max_replies_per_tick": 4
     },
     "autonomy_plus": {
         "enabled": true,
         "network": {
             "enabled": true,
-            "prob": 0.35,
+            "prob": 0.5,
             "max_per_tick": 2,
             "max_per_day": 8,
             "max_per_hour": 3,
@@ -192,7 +192,7 @@
         },
         "booster": {
             "enabled": true,
-            "prob": 0.4,
+            "prob": 0.6,
             "max_per_tick": 1,
             "max_per_day": 4,
             "max_per_hour": 2,
@@ -200,7 +200,7 @@
         },
         "curator": {
             "enabled": true,
-            "nicho_post_prob": 0.5
+            "nicho_post_prob": 0.7
         },
         "radar": {
             "enabled": true,
