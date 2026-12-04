@@ -1,0 +1,17 @@
+[Unit]
+Description=Bluesky bot @caiobbi - daemon 24h
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/bsky-caio-bot
+ExecStart=/usr/bin/python3 /opt/bsky-caio-bot/daemon.py
+Restart=always
+RestartSec=300
+Environment=BSKY_HANDLE=caiobbi.bsky.social
+EnvironmentFile=/etc/bsky-caio-bot.env
+Environment=TZ=America/Sao_Paulo
+
+[Install]
+WantedBy=multi-user.target
