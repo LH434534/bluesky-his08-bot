@@ -378,5 +378,16 @@
                 "max": 0.95
             }
         }
+    },
+    "voice": {
+        "enabled": true,
+        "provider": "edge-tts",
+        "voice": "pt-BR-AntonioNeural",
+        "rate": "+5%",
+        "pitch": "+0Hz",
+        "prob": 0.3,
+        "max_per_day": 5,
+        "fallback": "gtts",
+        "note": "Edge TTS gratis, sem key, voz neural pt-BR masculina. Bluesky nao tem post de audio, entao o mp3 vira mp4 com capa e posta como video. Na DM nao da pra mandar audio pela API, so texto."
     }
 }
