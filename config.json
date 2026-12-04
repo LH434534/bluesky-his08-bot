@@ -418,5 +418,12 @@
     "run_minutes": 110,
     "ai": "mesma ai_engine do Bluesky (G4F gratis, persona Caio, sem censura no codigo)",
     "note": "Token fica no secret TELEGRAM_BOT_TOKEN do GitHub, nunca no codigo. No privado responde tudo; em grupo so quando marcam @minhasafadezasbot."
+  },
+  "comeback": {
+    "enabled": true,
+    "max_per_day": 20,
+    "max_chars": 200,
+    "reply_prob": 0.95,
+    "note": "resposta afiada e engracada pra hater: vira o ataque e viraliza nos comentarios"
   }
 }
