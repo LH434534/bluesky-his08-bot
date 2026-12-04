@@ -5,8 +5,6 @@ on:
     - cron: "7,17,27,37,47,57 * * * *"
       timezone: "America/Sao_Paulo"
   workflow_dispatch:
-  repository_dispatch:
-    types: [run-bot]
     inputs:
       force_post:
         description: "Publicar post imediatamente"
@@ -43,6 +41,8 @@ on:
         required: false
         default: "false"
         type: boolean
+  repository_dispatch:
+    types: [run-bot]
 
 permissions:
   contents: write
