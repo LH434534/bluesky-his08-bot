@@ -75,6 +75,7 @@ auto = cfg.get("autonomy", {})
 engage = cfg.get("engagement", {})
 asp = cfg.get("anti_spam", {})
 comment_cfg = cfg.get("comment_replies", {})
+voice_cfg = cfg.get("voice", {})
 max_comment_tick = comment_cfg.get("max_per_tick", 2)
 max_comment_day = comment_cfg.get("max_per_day", 10)
 max_comment_hour = comment_cfg.get("max_per_hour", 4)
@@ -1631,7 +1632,30 @@ def safe_post(texto, tag, img_prob=0.0):
     if not budget_ok("posts", asp.get("max_posts_per_day", 10)):
         return
     embed = None
-    if img_prob > 0 and random.random() < img_prob:
+    voice_embed = False
+    if voice_cfg.get("enabled", True) and random.random() < voice_cfg.get("prob", 0.3):
+        try:
+            import tempfile
+            import tts as tts_mod
+            v = voice_cfg
+            mp3 = os.path.join(BASE, "caio_voice.mp3")
+            tts_mod.synthesize(texto, mp3, voice=v.get("voice", "pt-BR-AntonioNeural"),
+                               rate=v.get("rate", "+5%"), pitch=v.get("pitch", "+0Hz"))
+            raw_img = _gen_img(texto)
+            if raw_img:
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as cf:
+                    cf.write(raw_img)
+                    cover = cf.name
+                mp4 = os.path.join(BASE, "caio_voice.mp4")
+                if tts_mod.audio_to_video(mp3, cover, mp4):
+                    blob = client.upload_video_file(mp4)
+                    if blob:
+                        embed = {"$type": "app.bsky.embed.video", "video": blob}
+                        voice_embed = True
+                        print(f"  [voz-{tag}] áudio em vídeo anexado ao post")
+        except Exception as e:
+            print(f"  [erro voz-{tag}]", e)
+    if not voice_embed and img_prob > 0 and random.random() < img_prob:
         raw = _gen_img(texto)
         if raw:
             try:
