@@ -65,7 +65,14 @@
             "foto",
             "selfie",
             "academia",
-            "praia"
+            "praia",
+            "18+",
+            "penis",
+            "pênis",
+            "pau",
+            "rola",
+            "gay18",
+            "nsfw"
         ],
         "reply_templates": [
             "Boa! 🔥",
@@ -93,7 +100,11 @@
             "lindo demais véi",
             "essa foto ficou braba 🔥",
             "gato demais slk",
-            "tô apaixonado nessa foto 😍"
+            "tô apaixonado nessa foto 😍",
+            "que foto 😍🔥",
+            "amei essa foto slk 🔥",
+            "que delícia de foto 😍",
+            "quero ver mais foto assim 🔥"
         ],
         "cooldown_seconds": 25,
         "jitter_seconds": 30
@@ -132,7 +143,14 @@
             "academia",
             "praia",
             "selfie",
-            "gay"
+            "gay",
+            "18+",
+            "penis",
+            "pênis",
+            "pau",
+            "rola",
+            "gay18",
+            "nsfw"
         ],
         "search_limit": 15,
         "min_like_count": 1,
