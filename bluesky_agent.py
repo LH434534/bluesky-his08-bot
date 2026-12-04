@@ -157,7 +157,7 @@ class BskyClient:
                 self.pds_host = ep.replace("https://", "").replace("http://", "").rstrip("/")
         return self.did
 
-    def create_post(self, text, embed=None):
+    def create_post(self, text, embed=None, labels=None):
         rec = {
             "$type": "app.bsky.feed.post",
             "text": text,
@@ -165,6 +165,12 @@ class BskyClient:
         }
         if embed is not None:
             rec["embed"] = embed
+        if labels:
+            # label de conteúdo adulto (ex: ["porn"]) via selfLabels
+            rec["labels"] = {
+                "$type": "com.atproto.label.defs#selfLabels",
+                "values": [{"val": v} for v in labels],
+            }
         return self._req("/com.atproto.repo.createRecord", {
             "repo": self.did,
             "collection": "app.bsky.feed.post",
