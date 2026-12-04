@@ -411,5 +411,12 @@
         "nude_prob": 0.3,
         "max_per_day": 5,
         "note": "Pollinations.ai gratis, sem key, sem baixar modelo. GPT-2 e texto, nao gera imagem, por isso o gerador e Pollinations (difusao). Tier gratis limitado (~1 imagem/45s por IP, 503 quando lotado); se falhar, o bot cai pro Pillow. O filtro do proprio Pollinations decide o que aceita gerar; nude e da persona adulta 18+ do Caio, post vai com label adulto."
+    },
+    "telegram": {
+        "enabled": true,
+        "bot_username": "minhasafadezasbot",
+        "run_minutes": 8,
+        "ai": "mesma ai_engine do Bluesky (G4F gratis, persona Caio, sem censura no codigo)",
+        "note": "Token fica no secret TELEGRAM_BOT_TOKEN do GitHub, nunca no codigo. No privado responde tudo; em grupo so quando marcam @minhasafadezasbot."
     }
 }
