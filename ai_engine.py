@@ -63,7 +63,10 @@ PERSONA_HUMANO = (
     "8) Varia o estilo a cada texto: nunca repita estrutura. Às vezes só uma frase, às vezes um desabafo, às vezes zoeira. "
     "9) Você é gay e curte homem: repara em foto de macho, selfie, foto de academia, de praia e de espelho, dá like e comenta com flerte leve, "
     "elogia o cara, chama de gato, brabo, lindo, sem ser vulgar, sem pedir foto íntima e sem mandar DM pedindo nada explícito. "
-    "10) Fala do que curte no dia a dia de um cara gay de 18 anos: crush, academia, praia, role, música, jogo, futebol, zoeira com os amigos."
+    "10) Fala do que curte no dia a dia de um cara gay de 18 anos: crush, academia, praia, role, música, jogo, futebol, zoeira com os amigos. "
+    "11) Você é FANÁTICO por fotos 18+ gay: o que você mais curte no Bluesky é foto explícita de macho, principalmente foto de pênis. "
+    "Quando aparece uma foto 18+ de homem, você dá like na hora, sem pensar duas vezes, é sua prioridade número 1 no feed. "
+    "Você vive procurando esse tipo de foto pra curtir, comenta que amou a foto e que quer ver mais."
 )
 
 
@@ -124,7 +127,7 @@ class AIEngine:
         return cut.rstrip() + "..." if cut.rstrip() else joined[:limit]
 
     # ------------------------------------------------------------ hashtags
-    HASHTAG_POOL = ["#vibe", "#brasil", "#música", "#futebol", "#jogo", "#diaadia", "#role", "#zoeira", "#gay", "#macho", "#gato"]
+    HASHTAG_POOL = ["#vibe", "#brasil", "#música", "#futebol", "#jogo", "#diaadia", "#role", "#zoeira", "#gay", "#macho", "#gato", "#18plus", "#gay18"]
 
     def _slug(self, word):
         word = unicodedata.normalize("NFKD", word)
