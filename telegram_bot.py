@@ -120,7 +120,10 @@ def handle_message(msg):
     if not reply:
         reply = "pqp mano, minha IA bugou aqui, manda de novo aí 🔥"
     hist.append((sender, text))
-    hist.append(("Caio", reply))
+    # se a resposta foi o dodge de fallback, nao entra no historico:
+    # senao a recusa envenena o proximo turno e o modelo recusa de novo
+    if not reply.startswith("fala aí, manda de novo"):
+        hist.append(("Caio", reply))
     print(f"  [chat {chat_id}] {sender}: {text[:80]} -> {reply[:80]}")
     send(chat_id, reply, reply_to=msg.get("message_id"))
 
