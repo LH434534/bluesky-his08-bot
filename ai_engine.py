@@ -411,6 +411,58 @@ class AIEngine:
         print("  [ia] reply rejeitado após", MAX_TRIES, "tentativas — usando template fixo")
         return ""
 
+    # --- comeback viral: detecta ataque e devolve resposta afiada ---
+    HOSTILE_MARKERS = (
+        "lixo", "otário", "otario", "idiota", "burro", "ridículo", "ridiculo",
+        "nojento", "escroto", "babaca", "imbecil", "retardado", "fdp", "vsf",
+        "tnc", "vai se foder", "vai se fuder", "cala a boca", "cala boca",
+        "se mata", "ninguém liga", "ninguem liga", "ninguém te quer",
+        "ninguém pediu", "ninguem pediu", "cringe", "vergonha alheia",
+        "bosta", "merda", "chato", "insuportável", "insuportavel",
+        "para de postar", "some daqui", "cala a boca", "seu bosta",
+        "otario", "palhaço", "palhaco", "fracassado", "inútil", "inutil",
+        "cuzão", "cuzao", "arrombado", "filho da puta", "vai tomar no cu",
+    )
+
+    @classmethod
+    def _is_hostile(cls, text):
+        t = (text or "").lower()
+        return any(m in t for m in cls.HOSTILE_MARKERS)
+
+    def generate_comeback(self, original, history=()):
+        """Resposta afiada pra hater: 1 frase (max 200 chars), ironica,
+        confiante, engracada — vira o ataque contra quem atacou e faz a
+        plateia rir. Nunca ameaca, nunca xinga de volta com odio, nunca
+        parece ofendido. Usa uma palavra concreta do ataque. "" se invalido."""
+        sys = persona_system(
+            "Você recebeu um ataque/zoação e vai devolver com 1 frase curta (máx 200 caracteres), "
+            "afiada e engraçada, do jeito que um mlk de 18 responde um hater no feed e todo mundo "
+            "ri junto: ironia, confiança, uma virada que usa a própria palavra do ataque contra ele. "
+            "Nunca pareça ofendido, nunca ameace, nunca xingue com ódio, nunca use hashtag. "
+            "OBRIGATÓRIO: reutilize uma palavra ou ideia concreta do ataque; se não entendeu, não responda."
+        )
+        user = (f"O ataque foi: \"{original[:200]}\"\n"
+                "Devolva com uma virada engraçada usando uma palavra dele. Escreva sua resposta:")
+        for _ in range(MAX_TRIES):
+            try:
+                raw = self._complete(sys, user, temperature=0.9)
+            except Exception as e:
+                print("  [ia] falha:", type(e).__name__, str(e)[:120])
+                raw = None
+            text = self._strip_hashtags(self._clean(raw or ""))
+            if self._validate(text, 200, history) and self._reply_is_contextual(original, text):
+                return text
+        print("  [ia] comeback rejeitado após", MAX_TRIES, "tentativas")
+        return ""
+
+    def generate_smart_reply(self, original, history=()):
+        """Roteador de respostas: ataque -> comeback viral, resto -> reply normal."""
+        if self._is_hostile(original):
+            cb = self.generate_comeback(original, history=history)
+            if cb:
+                return cb
+        return self.generate_reply(original, history=history)
+
     BIO_SAFADA = "mlk gay 18+ tarado, viciado em pau, nude e brotheragem 🔥 manda nude q eu curto"
 
     # --- anti-recusa: o provedor gratuito as vezes devolve recusa em vez de
