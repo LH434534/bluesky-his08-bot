@@ -27,6 +27,7 @@ import urllib.parse
 
 # ---------------------------------------------------------------- config
 API = "https://bsky.social/xrpc"
+VIDEO_API = "https://video.bsky.app/xrpc"
 HANDLE = "@caiobbi.bsky.social"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -114,6 +115,7 @@ class BskyClient:
         self.last_rate_headers = {}
         self.auth_error = False   # 401: sessão inválida
         self.blocked = False      # 403: possível bloqueio/suspensão da conta
+        self.pds_host = "bsky.social"
 
     def _req(self, path, payload=None, method=None):
         url = API + path
@@ -148,6 +150,11 @@ class BskyClient:
         }, method="POST")
         self.jwt = r["accessJwt"]
         self.did = r.get("did")
+        doc = r.get("didDoc") or {}
+        for svc in doc.get("service", []) or []:
+            if str(svc.get("id", "")).endswith("#atproto_pds"):
+                ep = svc.get("serviceEndpoint", "")
+                self.pds_host = ep.replace("https://", "").replace("http://", "").rstrip("/")
         return self.did
 
     def create_post(self, text, embed=None):
@@ -326,6 +333,48 @@ class BskyClient:
             "collection": "app.bsky.graph.block",
             "record": rec
         }, method="POST")
+
+    # ---- vídeo (TTS -> mp4 -> post): Bluesky só aceita vídeo, não áudio
+    def get_service_auth(self, aud, lxm="com.atproto.repo.uploadBlob", exp_min=30):
+        import time as _time
+        exp = int(_time.time()) + exp_min * 60
+        return self._req(f"/com.atproto.server.getServiceAuth?aud={urllib.parse.quote(aud, safe='')}&lxm={urllib.parse.quote(lxm, safe='')}&exp={exp}")
+
+    def upload_video_file(self, mp4_path, name="caio_voice.mp4"):
+        """Sobe mp4 pro video.bsky.app e retorna o blob (ou None). Poll até COMPLETED."""
+        import time as _time
+        token = self.get_service_auth(f"did:web:{self.pds_host}").get("token")
+        if not token:
+            return None
+        with open(mp4_path, "rb") as f:
+            data = f.read()
+        url = f"{VIDEO_API}/app.bsky.video.uploadVideo?did={urllib.parse.quote(self.did, safe='')}&name={urllib.parse.quote(name, safe='')}"
+        req = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "video/mp4"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                job = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            raise RuntimeError(f"upload video falhou: {e}")
+        job_id = job.get("jobId")
+        if not job_id:
+            return None
+        for _ in range(24):
+            _time.sleep(5)
+            req2 = urllib.request.Request(
+                f"{VIDEO_API}/app.bsky.video.getJobStatus?jobId={urllib.parse.quote(job_id, safe='')}",
+                headers={"Authorization": "Bearer " + token})
+            try:
+                with urllib.request.urlopen(req2, timeout=30) as resp:
+                    st = json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                continue
+            js = st.get("jobStatus", st)
+            if js.get("state") == "JOB_STATE_COMPLETED" and js.get("blob"):
+                return js["blob"]
+            if js.get("state") == "JOB_STATE_FAILED":
+                return None
+        return None
 
     def get_profile(self):
         """Perfil do próprio usuário."""
