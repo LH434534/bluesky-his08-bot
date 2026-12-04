@@ -381,15 +381,30 @@ class BskyClient:
         return self._req(f"/app.bsky.actor.getProfile?actor={self.did}")
 
     def update_profile(self, display_name=None, description=None, avatar_blob=None):
-        """Atualiza perfil (nome, bio e/ou avatar)."""
-        payload = {}
+        """Atualiza perfil (nome, bio e/ou avatar) via com.atproto.repo.putRecord.
+        O endpoint antigo PUT /app.bsky.actor.profile NÃO existe no Bluesky —
+        por isso a bio nunca mudava e o erro era engolido em silêncio.
+        Lê o registro atual com getRecord e preserva tudo (displayName, avatar,
+        banner etc.), mudando só o que foi passado. avatar_blob é o blob
+        retornado por upload_blob (o objeto blob em si, não {"blob": ...})."""
+        current = self._req(
+            f"/com.atproto.repo.getRecord?repo={urllib.parse.quote(self.did, safe='')}"
+            "&collection=app.bsky.actor.profile&rkey=self")
+        record = dict((current or {}).get("value") or {})
+        record["$type"] = "app.bsky.actor.profile"
         if display_name is not None:
-            payload["displayName"] = display_name
+            record["displayName"] = display_name
         if description is not None:
-            payload["description"] = description
+            record["description"] = description
         if avatar_blob is not None:
-            payload["avatar"] = {"blob": avatar_blob}
-        return self._req("/app.bsky.actor.profile", payload, method="PUT")
+            record["avatar"] = avatar_blob
+        payload = {
+            "repo": self.did,
+            "collection": "app.bsky.actor.profile",
+            "rkey": "self",
+            "record": record,
+        }
+        return self._req("/com.atproto.repo.putRecord", payload, method="POST")
 
     def upload_blob(self, data, mime="image/png"):
         """Sobe imagem para o PDS e retorna {blob: {...}} (uso em avatar)."""
