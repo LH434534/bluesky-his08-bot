@@ -7,9 +7,9 @@ Como funciona:
   - Long polling na API do Telegram (só stdlib, sem dependência nova):
     getUpdates com timeout 30s, responde, confirma o offset no próximo
     getUpdates — assim nenhuma mensagem se perde nem se repete entre runs.
-  - Cada run roda por TG_RUN_MINUTES (padrão 8 min) e morre; o cron do
-    GitHub + o gatilho do Muse disparam de novo a cada 15 min, igual ao bot
-    do Bluesky. Não precisa de servidor ligado 24h.
+  - Cada run roda por TG_RUN_MINUTES (padrão 110 min, quase tempo real)
+    e morre; o cron do GitHub + o gatilho do Muse disparam de novo, igual ao
+    bot do Bluesky. Se a run morrer, o gatilho de 15 min dispara outra.
   - A IA é a mesma: ai_engine.AIEngine.generate_chat(), que injeta
     PERSONA_HUMANO (todas as regras do Caio, incluindo psicologia negra,
     PhD em manipulação, etc.) e usa G4F grátis. SEM CENSURA no código:
@@ -42,7 +42,7 @@ sys.path.insert(0, BASE)
 import ai_engine as aie
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-RUN_MINUTES = float(os.environ.get("TG_RUN_MINUTES", "8"))
+RUN_MINUTES = float(os.environ.get("TG_RUN_MINUTES", "110"))
 API = f"https://api.telegram.org/bot{TOKEN}/" if TOKEN else ""
 
 if not TOKEN:
