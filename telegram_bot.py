@@ -18,6 +18,8 @@ Como funciona:
     decisão dele, não do bot.
   - No privado responde tudo. Em grupo só responde quando marcam
     @minhasafadezasbot ou respondem uma mensagem dele.
+  - Também 'vê' figurinha, GIF, vídeo e foto: baixa o arquivo, descreve
+    com visão (ai_engine.describe_image) e reage ao conteúdo de verdade.
 
 Env:
   TELEGRAM_BOT_TOKEN (obrigatório, via secret do GitHub)
@@ -26,7 +28,10 @@ Env:
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -81,12 +86,90 @@ def send(chat_id, text, reply_to=None):
     return True
 
 
+def download_file(file_id):
+    """Baixa um arquivo do Telegram (getFile) e devolve o caminho local."""
+    r = tg("getFile", {"file_id": file_id}, timeout=30)
+    fp = (r.get("result") or {}).get("file_path")
+    if not fp:
+        return None
+    url = f"https://api.telegram.org/file/bot{TOKEN}/{fp}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "caio-telegram-bot"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = resp.read()
+        suffix = os.path.splitext(fp)[1] or ".bin"
+        fd, path = tempfile.mkstemp(suffix=suffix, prefix="tgmedia_")
+        os.write(fd, data)
+        os.close(fd)
+        return path
+    except Exception as e:
+        print("  [tg erro] download:", e)
+        return None
+
+
+def extract_frame(video_path):
+    """Extrai 1 frame (1s) de um video/GIF com ffmpeg. None se sem ffmpeg."""
+    if not shutil.which("ffmpeg"):
+        return None
+    try:
+        out = video_path + ".frame.jpg"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "1", "-i", video_path,
+                        "-vframes", "1", out], timeout=30, check=True)
+        return out if os.path.exists(out) else None
+    except Exception as e:
+        print("  [midia] ffmpeg falhou:", e)
+        return None
+
+
+def media_context(msg):
+    """Monta o contexto de uma mensagem de midia pro generate_chat.
+    Retorna (rotulo_pro_historico, texto_pro_chat) ou None."""
+    # figurinha: emoji + nome do pack ja dizem quase tudo
+    st = msg.get("sticker")
+    if st:
+        emoji = st.get("emoji") or ""
+        pack = st.get("set_name") or ""
+        ctx = f"a pessoa mandou uma figurinha {emoji} do pack {pack or 'sem nome'}"
+        return (f"[figurinha {emoji}]", ctx)
+    # GIF (animation) ou video: frame ou thumb -> visao
+    for key, nome in (("animation", "GIF"), ("video", "vídeo")):
+        m = msg.get(key)
+        if not m:
+            continue
+        dur = m.get("duration") or 0
+        path = None
+        frame = None
+        fid = m.get("file_id")
+        if fid:
+            path = download_file(fid)
+            if path:
+                frame = extract_frame(path)
+        if not frame and msg.get("thumb"):
+            frame = download_file(msg["thumb"].get("file_id"))
+        desc = ai.describe_image(frame) if frame else None
+        if desc:
+            ctx = f"a pessoa mandou um {nome} de {dur}s: {desc}"
+        else:
+            ctx = f"a pessoa mandou um {nome} de {dur}s e eu não consegui ver o conteúdo, reage no escuro pedindo pra ver"
+        return (f"[{nome} {dur}s]", ctx)
+    # foto: maior tamanho -> visao
+    photos = msg.get("photo")
+    if photos:
+        biggest = photos[-1]
+        path = download_file(biggest.get("file_id"))
+        desc = ai.describe_image(path) if path else None
+        if desc:
+            return ("[foto]", f"a pessoa mandou uma foto: {desc}")
+        return ("[foto]", "a pessoa mandou uma foto e eu não consegui ver o conteúdo, reage pedindo pra ver")
+    return None
+
+
 def handle_message(msg):
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
     chat_type = chat.get("type", "private")
-    text = (msg.get("text") or "").strip()
-    if not chat_id or not text:
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    if not chat_id:
         return
     sender = (msg.get("from") or {}).get("first_name", "mano")
     bot_name = "minhasafadezasbot"
@@ -111,6 +194,16 @@ def handle_message(msg):
              reply_to=msg.get("message_id"))
         return
 
+    # midia sem texto: figurinha, GIF, video, foto
+    media = None
+    if not text:
+        media = media_context(msg)
+        if not media:
+            return
+        label, text = media
+    else:
+        label = None
+
     hist = history.setdefault(chat_id, [])
     reply = ""
     try:
@@ -119,7 +212,7 @@ def handle_message(msg):
         print("  [ia erro]", e)
     if not reply:
         reply = "pqp mano, minha IA bugou aqui, manda de novo aí 🔥"
-    hist.append((sender, text))
+    hist.append((sender, label or text))
     # se a resposta foi o dodge de fallback, nao entra no historico:
     # senao a recusa envenena o proximo turno e o modelo recusa de novo
     if not reply.startswith("fala aí, manda de novo"):
