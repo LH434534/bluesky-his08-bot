@@ -21,11 +21,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from agents.base import Agent
+from agents.self_healing_agent import SelfHealingAgent
 from agents.content_agent import ContentAgent
 from agents.engagement_agent import EngagementAgent
 from agents.growth_agent import GrowthAgent
 from agents.dm_agent import DMAgent
 from agents.voice_agent import VoiceAgent
+from agents.image_agent import ImageAgent
 from agents.coordinator import MultiAgentCoordinator
 
 
@@ -47,6 +49,24 @@ class FakeClient:
     def __init__(self):
         self.did = "did:plc:caio"
         self.jwt = "jwt-fake"
+        self.auth_error = False
+        self.profile = {"displayName": "Caio Gabriel", "description": "bio velha"}
+        self.updated_bio = None
+        self.login_calls = 0
+
+    def get_profile(self):
+        return dict(self.profile)
+
+    def update_profile(self, display_name=None, description=None, avatar_blob=None):
+        if description is not None:
+            self.updated_bio = description
+            self.profile["description"] = description
+        return {}
+
+    def login(self):
+        self.login_calls += 1
+        self.auth_error = False
+        return self.did
 
 
 class ExplodingAgent(Agent):
@@ -215,12 +235,196 @@ class TestCoordinator(unittest.TestCase):
     def test_ordem_e_relatorio_completo(self):
         coord = MultiAgentCoordinator(
             client=FakeClient(), ai=FakeAI(),
-            cfg={"anti_spam": {}, "dm": {"enabled": False}, "voice": {"enabled": False}},
+            cfg={"anti_spam": {}, "dm": {"enabled": False}, "voice": {"enabled": False},
+                 "image_gen": {"enabled": False}},
             state={},
         )
         report = coord.run_all()
-        self.assertEqual(list(report.keys()), ["content", "engagement", "growth", "dm", "voice"])
+        self.assertEqual(list(report.keys()),
+                         ["self_healing", "content", "engagement", "growth", "dm", "voice", "image"])
         self.assertTrue(all(isinstance(v, dict) and "ok" in v for v in report.values()))
+        # auto-cura roda PRIMEIRO
+        self.assertEqual(list(report.keys())[0], "self_healing")
+
+
+class TestImageAgent(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {"image_gen": {"enabled": True, "model": "flux", "width": 768,
+                                  "height": 1024, "prob": 1.0, "nude_prob": 0.0,
+                                  "max_per_day": 5}}
+
+    def _stub_image_gen(self, result="ok", fail=False):
+        import sys
+        import types
+
+        mod = types.ModuleType("image_gen")
+
+        def _write(out_path):
+            with open(out_path, "wb") as f:
+                f.write(b"FAKEJPEG" * 1000)
+            return out_path
+
+        def generate(prompt, out_path, **kw):
+            if fail:
+                raise RuntimeError("pollinations 503")
+            return None if result == "none" else _write(out_path)
+
+        def generate_nude_selfie(post_text="", out_path="caio_nude.jpg", **kw):
+            if fail:
+                raise RuntimeError("pollinations 503")
+            return None if result == "none" else _write(out_path)
+
+        mod.generate = generate
+        mod.generate_nude_selfie = generate_nude_selfie
+        sys.modules["image_gen"] = mod
+        self.addCleanup(lambda: sys.modules.pop("image_gen", None))
+
+    def test_geracao_falha_retorna_none_sem_explodir(self):
+        self._stub_image_gen(result="none")
+        agent = ImageAgent(cfg=self.cfg, state={})
+        self.assertIsNone(agent.generate_image(text="teste", force=True))
+        self.assertTrue(agent.run(force=True)["ok"])
+
+    def test_excecao_na_geracao_vira_none(self):
+        self._stub_image_gen(fail=True)
+        agent = ImageAgent(cfg=self.cfg, state={})
+        self.assertIsNone(agent.generate_image(text="teste", force=True))
+
+    def test_geracao_ok_devolve_path_e_nude_false(self):
+        self._stub_image_gen(result="ok")
+        agent = ImageAgent(cfg=self.cfg, state={})
+        res = agent.generate_image(text="teste", force=True)
+        self.assertTrue(res["path"].endswith("caio_img.jpg"))
+        self.assertFalse(res["nude"])
+        self.assertGreater(res["bytes"], 0)
+
+    def test_generate_nude_marca_nude_true(self):
+        self._stub_image_gen(result="ok")
+        agent = ImageAgent(cfg=self.cfg, state={})
+        res = agent.generate_nude(text="teste", force=True)
+        self.assertTrue(res["nude"])
+        self.assertTrue(res["path"].endswith("caio_nude.jpg"))
+
+    def test_limite_diario_bloqueia(self):
+        self._stub_image_gen(result="ok")
+        import datetime
+        today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        state = {"images_day": today, "images_today": 5}
+        agent = ImageAgent(cfg=self.cfg, state=state)
+        self.assertIsNone(agent.generate_image(text="teste", force=True))
+
+    def test_desativado_retorna_none(self):
+        agent = ImageAgent(cfg={"image_gen": {"enabled": False}}, state={})
+        self.assertIsNone(agent.generate_image(text="teste", force=True))
+
+    def test_coordenador_sobrevive_a_imagem_que_explode(self):
+        self._stub_image_gen(fail=True)
+        coord = MultiAgentCoordinator(
+            client=FakeClient(), ai=FakeAI(),
+            cfg={"image_gen": {"enabled": True, "prob": 1.0, "max_per_day": 5},
+                 "dm": {"enabled": False}, "voice": {"enabled": False}},
+            state={},
+            agents=[ImageAgent(cfg={"image_gen": {"enabled": True, "prob": 1.0, "max_per_day": 5}}, state={}),
+                    ContentAgent(ai=FakeAI(), cfg={}, state={})],
+        )
+        report = coord.run_all()
+        self.assertTrue(report["content"]["ok"])
+        self.assertIn("image", report)
+
+
+class TestSelfHealingAgent(unittest.TestCase):
+    def _breaker(self, state_name="open", opened_ago=10000, cooldown=5400):
+        import time
+        return {"state": state_name, "failures": 4, "fail_ts": [],
+                "opened_ts": time.time() - opened_ago, "last_success_ts": 0.0,
+                "failure_threshold": 4, "cooldown_sec": cooldown, "window_sec": 7200}
+
+    def test_breaker_cooldown_vencido_e_resetado(self):
+        state = {"cb_bsky": self._breaker("open", opened_ago=10000, cooldown=5400)}
+        agent = SelfHealingAgent(cfg={}, state=state)
+        res = agent.execute()
+        self.assertEqual(state["cb_bsky"]["state"], "half_open")
+        self.assertEqual(state["cb_bsky"]["failures"], 0)
+        self.assertTrue(any("breaker" in f for f in res["correção_aplicada"]))
+        self.assertFalse(res["precisa_de_humano"])
+
+    def test_breaker_cooldown_ativo_nao_e_resetado(self):
+        state = {"cb_bsky": self._breaker("open", opened_ago=60, cooldown=5400)}
+        agent = SelfHealingAgent(cfg={}, state=state)
+        res = agent.execute()
+        self.assertEqual(state["cb_bsky"]["state"], "open")
+        self.assertFalse(any("resetado" in f for f in res["correção_aplicada"]))
+
+    def test_erro_desconhecido_nao_aplica_correcao_e_marca_humano(self):
+        import time
+        state = {"metrics": {"errors": [{"ts": time.time(), "sig": "coisa_estranha_xyz"}]}}
+        agent = SelfHealingAgent(cfg={}, state=state)
+        res = agent.execute()
+        self.assertTrue(res["precisa_de_humano"])
+        self.assertEqual(res["correção_aplicada"], [])
+
+    def test_agente_nunca_explode(self):
+        state = {"cb_bsky": "não-é-um-dict", "metrics": {"errors": "lixo"},
+                 "blocked_until": 12345, "last_heartbeat": "data-invalida"}
+        agent = SelfHealingAgent(cfg={}, state=state)
+        res = agent.run()
+        self.assertTrue(res["ok"])
+        self.assertIn("erro_encontrado", res["result"])
+        self.assertIn("correção_aplicada", res["result"])
+        self.assertIn("precisa_de_humano", res["result"])
+
+    def test_state_congelado_atualiza_heartbeat(self):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(hours=10)).isoformat()
+        state = {"last_heartbeat": old, "last_social_ts": old}
+        agent = SelfHealingAgent(cfg={}, state=state)
+        res = agent.execute()
+        self.assertTrue(state.get("self_healing_resave"))
+        self.assertNotEqual(state["last_heartbeat"], old)
+        self.assertTrue(any("congelado" in d for d in res["erro_encontrado"]))
+
+    def test_blocked_until_expirado_e_limpo(self):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(minutes=5)).isoformat()
+        state = {"blocked_until": old}
+        agent = SelfHealingAgent(cfg={}, state=state)
+        agent.execute()
+        self.assertEqual(state["blocked_until"], "")
+
+    def test_bio_desatualizada_e_forcada(self):
+        import datetime
+        yesterday = (datetime.datetime.now(datetime.timezone.utc)
+                     - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+        client = FakeClient()
+        state = {"bio_date": yesterday, "last_bio": ""}
+        agent = SelfHealingAgent(client=client, ai=FakeAI(), cfg={}, state=state)
+        res = agent.execute()
+        self.assertEqual(client.updated_bio, "bio de teste")
+        self.assertEqual(state["bio_date"], datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
+        self.assertTrue(any("bio" in f for f in res["correção_aplicada"]))
+
+    def test_login_falhando_e_revalidado(self):
+        client = FakeClient()
+        client.auth_error = True
+        agent = SelfHealingAgent(client=client, ai=None, cfg={}, state={})
+        res = agent.execute()
+        self.assertEqual(client.login_calls, 1)
+        self.assertFalse(client.auth_error)
+        self.assertTrue(any("login" in f for f in res["correção_aplicada"]))
+
+    def test_limite_de_correcoes_por_tick(self):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(hours=10)).isoformat()
+        state = {"cb_bsky": self._breaker("open", opened_ago=10000, cooldown=5400),
+                 "cb_ia": self._breaker("open", opened_ago=10000, cooldown=7200),
+                 "last_heartbeat": old, "last_social_ts": old}
+        cfg = {"agents": {"self_healing": {"max_fixes_per_tick": 1}}}
+        agent = SelfHealingAgent(cfg=cfg, state=state)
+        res = agent.execute()
+        self.assertLessEqual(len(res["correção_aplicada"]), 1)
 
 
 if __name__ == "__main__":
