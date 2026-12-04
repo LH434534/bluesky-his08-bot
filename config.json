@@ -389,5 +389,16 @@
         "max_per_day": 5,
         "fallback": "gtts",
         "note": "Edge TTS gratis, sem key, voz neural pt-BR masculina. Bluesky nao tem post de audio, entao o mp3 vira mp4 com capa e posta como video. Na DM nao da pra mandar audio pela API, so texto."
+    },
+    "dm": {
+        "enabled": true,
+        "max_per_tick": 3,
+        "max_per_day": 20,
+        "reply_prob": 0.9,
+        "note": "Responde SOMENTE DMs que as pessoas enviaram primeiro, nunca envia primeiro. Dedupe por message id em state dm_seen. DM no Bluesky e so texto, sem audio."
+    },
+    "agents": {
+        "enabled": true,
+        "note": "Sistema multi-agente em agents/: content, engagement, growth, dm, voice, coordenados por MultiAgentCoordinator no fim do tick."
     }
 }
