@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""telegram_bot.py — o bot do Telegram @minhasafadezasbot virando IA sem censura,
+usando A MESMA IA do bot do Bluesky (ai_engine.py + G4F grátis, sem key).
+
+Como funciona:
+  - Long polling na API do Telegram (só stdlib, sem dependência nova):
+    getUpdates com timeout 30s, responde, confirma o offset no próximo
+    getUpdates — assim nenhuma mensagem se perde nem se repete entre runs.
+  - Cada run roda por TG_RUN_MINUTES (padrão 8 min) e morre; o cron do
+    GitHub + o gatilho do Muse disparam de novo a cada 15 min, igual ao bot
+    do Bluesky. Não precisa de servidor ligado 24h.
+  - A IA é a mesma: ai_engine.AIEngine.generate_chat(), que injeta
+    PERSONA_HUMANO (todas as regras do Caio, incluindo psicologia negra,
+    PhD em manipulação, etc.) e usa G4F grátis. SEM CENSURA no código:
+    não tem filtro, não tem recusa, não tem moralização — o bot responde
+    na lata, no estilo do Caio. Se o provedor gratuito recusar algo, é
+    decisão dele, não do bot.
+  - No privado responde tudo. Em grupo só responde quando marcam
+    @minhasafadezasbot ou respondem uma mensagem dele.
+
+Env:
+  TELEGRAM_BOT_TOKEN (obrigatório, via secret do GitHub)
+  G4F=1 (IA grátis, igual ao bot do Bluesky)
+  TG_RUN_MINUTES (padrão 8)
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+import ai_engine as aie
+
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+RUN_MINUTES = float(os.environ.get("TG_RUN_MINUTES", "8"))
+API = f"https://api.telegram.org/bot{TOKEN}/" if TOKEN else ""
+
+if not TOKEN:
+    print("[!] Sem TELEGRAM_BOT_TOKEN (secret do GitHub).")
+    sys.exit(1)
+
+ai = aie.AIEngine()
+print(f"[ia] provider={ai.provider} — {'IA pronta' if ai.available() else 'SEM provider de IA (fallback)'}")
+
+# histórico curto por chat (só na memória desta run)
+history = {}
+
+
+def tg(method, payload=None, timeout=35):
+    data = json.dumps(payload or {}).encode() if payload is not None else None
+    req = urllib.request.Request(
+        API + method, data=data, method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": "caio-telegram-bot"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        print(f"  [tg erro] {method} HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:200]}")
+        return {"ok": False}
+    except Exception as e:
+        print(f"  [tg erro] {method}: {e}")
+        return {"ok": False}
+
+
+def send(chat_id, text, reply_to=None):
+    # Telegram corta em 4096 caracteres
+    for i in range(0, len(text), 4000):
+        part = text[i:i + 4000]
+        payload = {"chat_id": chat_id, "text": part}
+        if reply_to and i == 0:
+            payload["reply_to_message_id"] = reply_to
+        r = tg("sendMessage", payload)
+        if not r.get("ok"):
+            print("  [tg erro] sendMessage falhou")
+            return False
+    return True
+
+
+def handle_message(msg):
+    chat = msg.get("chat", {})
+    chat_id = chat.get("id")
+    chat_type = chat.get("type", "private")
+    text = (msg.get("text") or "").strip()
+    if not chat_id or not text:
+        return
+    sender = (msg.get("from") or {}).get("first_name", "mano")
+    bot_name = "minhasafadezasbot"
+
+    # em grupo, só fala quando marcam ele ou respondem ele
+    if chat_type in ("group", "supergroup"):
+        reply_to = msg.get("reply_to_message") or {}
+        reply_from = (reply_to.get("from") or {}).get("username", "")
+        mentioned = f"@{bot_name}" in text
+        if not mentioned and reply_from != bot_name:
+            return
+        text = text.replace(f"@{bot_name}", "").strip() or text
+
+    if text.lower() in ("/start", "/start@minhasafadezasbot"):
+        send(chat_id,
+             "e aí, eu sou o Caio 🔥 IA sem censura, sem filtro, fala comigo de qualquer coisa — pode perguntar, pedir, falar de putaria, de nude, do que tu quiser. manda aí",
+             reply_to=msg.get("message_id"))
+        return
+    if text.lower().startswith("/help"):
+        send(chat_id,
+             "sou o Caio, IA sem censura. é só mandar mensagem que eu respondo. em grupo me marca com @minhasafadezasbot",
+             reply_to=msg.get("message_id"))
+        return
+
+    hist = history.setdefault(chat_id, [])
+    reply = ""
+    try:
+        reply = ai.generate_chat(text, history=tuple(hist[-6:]))
+    except Exception as e:
+        print("  [ia erro]", e)
+    if not reply:
+        reply = "pqp mano, minha IA bugou aqui, manda de novo aí 🔥"
+    hist.append((sender, text))
+    hist.append(("Caio", reply))
+    print(f"  [chat {chat_id}] {sender}: {text[:80]} -> {reply[:80]}")
+    send(chat_id, reply, reply_to=msg.get("message_id"))
+
+
+def main():
+    deadline = time.time() + RUN_MINUTES * 60
+    offset = None
+    me = tg("getMe")
+    print("[ok] bot:", (me.get("result") or {}).get("username"))
+    while time.time() < deadline:
+        r = tg("getUpdates", {"offset": offset, "timeout": 30, "allowed_updates": ["message"]}, timeout=35)
+        if not r.get("ok"):
+            time.sleep(5)
+            continue
+        for upd in r.get("result", []):
+            offset = upd["update_id"] + 1
+            msg = upd.get("message")
+            if msg:
+                try:
+                    handle_message(msg)
+                except Exception as e:
+                    print("  [erro msg]", e)
+    print("[i] fim da run do Telegram.")
+
+
+if __name__ == "__main__":
+    main()
