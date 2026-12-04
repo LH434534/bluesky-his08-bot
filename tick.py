@@ -1859,5 +1859,15 @@ if OPS_ADJ:
                "reason": "cauteloso" if OPS_REPORT.get("cautious") else "saudavel",
                "ajustes": OPS_ADJ})
     state["tuning_history"] = th[-30:]
+# camada multi-agente (agents/): conteúdo, engajamento, crescimento, DM e voz.
+# Tudo dentro de try/except — se qualquer agente falhar, o tick segue normal.
+try:
+    from agents.coordinator import MultiAgentCoordinator
+    _coord = MultiAgentCoordinator(client=client, ai=ai, cfg=cfg, state=state)
+    _agents_report = _coord.run_all()
+    print("[agentes] relatório:", {k: (v.get("ok") if isinstance(v, dict) else v) for k, v in _agents_report.items()})
+except Exception as _agents_err:
+    print("[agentes] camada multi-agente indisponível:", _agents_err)
+
 print("[i] tick concluído.")
 sys.exit(FINAL_EXIT)
