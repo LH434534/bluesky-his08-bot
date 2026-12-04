@@ -491,7 +491,7 @@ class AIEngine:
             print("  [ia] pollinations falhou:", type(e).__name__, str(e)[:120])
             return None
 
-    def describe_image(self, path, timeout_s=60):
+    def describe_image(self, path, timeout_s=40):
         """Descreve uma imagem em 1 frase curta em PT, usando visao do G4F
         (gpt-4o, gratis). Retorna a descricao ou None. Usado pelo Telegram
         pra o Caio 'ver' figurinha, GIF, video (frame) e foto."""
@@ -556,9 +556,9 @@ class AIEngine:
         hist = "\n".join(f"{a}: {t}" for a, t in (history or [])[-6:])
         user = (f"Histórico:\n{hist}\n" if hist else "") + f"A pessoa disse: \"{message[:500]}\"\nResponda como o Caio:"
         # modelos menos filtrados primeiro; 'auto' por ultimo no G4F
-        for model in ("deepseek-v3", "llama-3.3-70b", "auto"):
+        for model, tmo in (("deepseek-v3", 20), ("llama-3.3-70b", 20), ("auto", 25)):
             try:
-                raw = self._g4f_call(model, sys, user)
+                raw = self._g4f_call(model, sys, user, timeout_s=tmo)
             except Exception as e:
                 print("  [ia] falha:", type(e).__name__, str(e)[:120])
                 raw = None
