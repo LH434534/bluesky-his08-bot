@@ -555,6 +555,7 @@ if test_only:
     try:
         print("[teste] post :", ai.generate_post())
         print("[teste] reply:", ai.generate_reply("Que dia lindo hoje, a música tá no ar!"))
+        print("[teste] comeback:", ai.generate_comeback("seu lixo, ninguém liga pra você"))
         print("[teste] bio :", ai.generate_bio())
         print("[teste] topic:", ai.generate_topic_post("música brasileira em alta"))
     except Exception as e:
@@ -750,7 +751,7 @@ def do_reply(info, text=None):
     if not text:
         for _ in range(4):
             try:
-                text = ai.generate_reply(info["text"], history=state["reply_history"])
+                text = ai.generate_smart_reply(info["text"], history=state["reply_history"])
                 IA_CB.record_success()
             except Exception as e:
                 print("  [erro ia]", e)
@@ -879,7 +880,7 @@ def do_comment_reply(notif, root_uri, root_cid, comment_text):
     if ia_use:
         for _ in range(3):
             try:
-                text = ai.generate_reply(comment_text, history=state["reply_history"])
+                text = ai.generate_smart_reply(comment_text, history=state["reply_history"])
                 IA_CB.record_success()
             except Exception as e:
                 print("  [erro ia]", e)
