@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-bluesky_agent.py — Bot autônomo para Bluesky (@his08.bsky.social)
+bluesky_agent.py — Bot autônomo para Bluesky (@caiobbi.bsky.social)
 Autor: Marvis  |  Uso:
   python3 bluesky_agent.py info          # mostra configuração (sem segredos)
   python3 bluesky_agent.py plan          # mostra o plano de horários/ações
@@ -27,11 +27,11 @@ import urllib.parse
 
 # ---------------------------------------------------------------- config
 API = "https://bsky.social/xrpc"
-HANDLE = "@his08.bsky.social"
+HANDLE = "@caiobbi.bsky.social"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 DEFAULT_CONFIG = {
-    "handle": "his08.bsky.social",          # handle sem @
+    "handle": "caiobbi.bsky.social",          # handle sem @
     "app_password": "",                      # App Password (nunca commit)
     "schedule": [
         {"action": "post", "hour": 9,  "minute": 0,  "content": "Bom dia, família! ☕"},
