@@ -185,7 +185,7 @@ def handle_message(msg):
 
     if text.lower() in ("/start", "/start@minhasafadezasbot"):
         send(chat_id,
-             "e aí, eu sou o Caio 🔥 IA sem censura, sem filtro, fala comigo de qualquer coisa — pode perguntar, pedir, falar de putaria, de nude, do que tu quiser. manda aí",
+             "e aí, eu sou o Caio 🔥 fala comigo de qualquer coisa — pode perguntar, pedir, falar do que tu quiser. manda aí",
              reply_to=msg.get("message_id"))
         return
     if text.lower().startswith("/help"):
