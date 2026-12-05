@@ -1071,6 +1071,204 @@ class TestDaemonGate(unittest.TestCase):
             self.assertFalse(daemon.has_credentials())
 
 
+class TestTelegramPower(unittest.TestCase):
+    """Telegram mais poderoso de graca: chave gratis opcional, busca web,
+    historico de 10, roster G4F com 4 modelos."""
+
+    def test_keyed_chat_sem_chave_retorna_none(self):
+        import os, ai_engine
+        for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
+            os.environ.pop(k, None)
+        eng = ai_engine.AIEngine()
+        self.assertIsNone(eng._keyed_chat("sys", "oi"))
+
+    def test_keyed_chat_gemini_primeiro(self):
+        import os, ai_engine
+        os.environ["GEMINI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+
+            def fake_post(url, payload, headers, timeout=40):
+                assert "generativelanguage.googleapis.com" in url
+                assert "gemini-2.5-flash" in url
+                return {"candidates": [{"content": {"parts": [{"text": "e ai mano beleza"}]}}]}
+
+            eng._post_json = fake_post
+            out = eng._keyed_chat("sys", "oi")
+            self.assertEqual(out, "e ai mano beleza")
+        finally:
+            os.environ.pop("GEMINI_API_KEY", None)
+
+    def test_keyed_call_groq_url_e_modelo(self):
+        import os, ai_engine
+        os.environ["GROQ_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            seen = {}
+
+            def fake_post(url, payload, headers, timeout=40):
+                seen["url"] = url
+                seen["model"] = payload.get("model")
+                return {"choices": [{"message": {"content": "fala mano"}}]}
+
+            eng._post_json = fake_post
+            out = eng._keyed_call("groq", "sys", "oi")
+            self.assertEqual(out, "fala mano")
+            self.assertIn("api.groq.com", seen["url"])
+            self.assertEqual(seen["model"], "openai/gpt-oss-120b")
+        finally:
+            os.environ.pop("GROQ_API_KEY", None)
+
+    def test_keyed_call_openrouter_url_e_modelo(self):
+        import os, ai_engine
+        os.environ["OPENROUTER_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            seen = {}
+
+            def fake_post(url, payload, headers, timeout=40):
+                seen["url"] = url
+                seen["model"] = payload.get("model")
+                return {"choices": [{"message": {"content": "opa"}}]}
+
+            eng._post_json = fake_post
+            out = eng._keyed_call("openrouter", "sys", "oi")
+            self.assertEqual(out, "opa")
+            self.assertIn("openrouter.ai", seen["url"])
+            self.assertEqual(seen["model"], "openrouter/free")
+        finally:
+            os.environ.pop("OPENROUTER_API_KEY", None)
+
+    def test_complete_gemini_usa_modelo_novo(self):
+        import os, ai_engine
+        os.environ["GEMINI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            eng.provider = "gemini"
+            seen = {}
+
+            def fake_post(url, payload, headers, timeout=40):
+                seen["url"] = url
+                return {"candidates": [{"content": {"parts": [{"text": "x"}]}}]}
+
+            eng._post_json = fake_post
+            eng._complete("sys", "oi")
+            self.assertIn("gemini-2.5-flash", seen["url"])
+            self.assertNotIn("gemini-1.5-flash", seen["url"])
+        finally:
+            os.environ.pop("GEMINI_API_KEY", None)
+
+    def test_looks_like_search_question(self):
+        import ai_engine
+        self.assertTrue(ai_engine.AIEngine._looks_like_search_question("quem ganhou o jogo ontem?"))
+        self.assertTrue(ai_engine.AIEngine._looks_like_search_question("o que é um buraco negro?"))
+        self.assertTrue(ai_engine.AIEngine._looks_like_search_question("/search flamengo hoje"))
+        self.assertTrue(ai_engine.AIEngine._looks_like_search_question("qual foi o resultado do jogo"))
+        self.assertFalse(ai_engine.AIEngine._looks_like_search_question("tudo bem?"))
+        self.assertFalse(ai_engine.AIEngine._looks_like_search_question("oi mano beleza"))
+        self.assertFalse(ai_engine.AIEngine._looks_like_search_question("to cansado slk"))
+
+    def test_web_search_parseia_duckduckgo(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        html_page = (
+            '<a rel="nofollow" class="result__a" href="x">Flamengo | ge</a>'
+            '<a class="result__snippet" href="x">Flamengo venceu por 2 a 0 ontem.</a>'
+            '<a rel="nofollow" class="result__a" href="y">Outro titulo</a>'
+            '<a class="result__snippet" href="y">Outro trecho aqui.</a>')
+
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return html_page.encode()
+
+        import urllib.request
+        real = urllib.request.urlopen
+        urllib.request.urlopen = lambda req, timeout=8: FakeResp()
+        try:
+            out = eng.web_search("flamengo")
+        finally:
+            urllib.request.urlopen = real
+        self.assertIn("Flamengo | ge", out)
+        self.assertIn("venceu por 2 a 0", out)
+        self.assertIn("Outro titulo", out)
+
+    def test_web_search_falha_retorna_vazio(self):
+        import ai_engine
+        import urllib.request
+        eng = ai_engine.AIEngine()
+        real = urllib.request.urlopen
+
+        def boom(req, timeout=8):
+            raise RuntimeError("sem rede")
+
+        urllib.request.urlopen = boom
+        try:
+            self.assertEqual(eng.web_search("x"), "")
+        finally:
+            urllib.request.urlopen = real
+
+    def test_generate_chat_usa_chave_antes_do_g4f(self):
+        import os, ai_engine
+        os.environ["GEMINI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            eng._keyed_chat = lambda sys, user: "resposta da gemini"
+            eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
+            out = eng.generate_chat("oi mano")
+            self.assertEqual(out, "resposta da gemini")
+        finally:
+            os.environ.pop("GEMINI_API_KEY", None)
+
+    def test_generate_chat_search_forcado_e_historico_10(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        seen = {}
+
+        def fake_search(q, max_results=2, timeout=8):
+            seen["q"] = q
+            return "Titulo — Flamengo venceu ontem."
+
+        eng.web_search = fake_search
+        eng._keyed_chat = lambda sys, user: None
+        eng._g4f_call = lambda model, sys, user, timeout_s=40: "beleza mano"
+        eng._complete_pollinations = lambda sys, user: None
+        hist = [(f"u{i}", f"msg{i}") for i in range(14)]
+        out = eng.generate_chat("/search quem ganhou o jogo", history=tuple(hist))
+        self.assertEqual(out, "beleza mano")
+        self.assertEqual(seen["q"], "quem ganhou o jogo")
+
+    def test_generate_chat_historico_corta_em_10(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        captured = {}
+
+        def fake_g4f(model, sys, user, timeout_s=40):
+            captured["user"] = user
+            return "beleza mano"
+
+        eng._keyed_chat = lambda sys, user: None
+        eng._g4f_call = fake_g4f
+        eng._complete_pollinations = lambda sys, user: None
+        hist = [(f"u{i}", f"msg{i}") for i in range(14)]
+        eng.generate_chat("oi", history=tuple(hist))
+        user = captured["user"]
+        self.assertIn("msg13", user)
+        self.assertIn("msg4", user)
+        self.assertNotIn("msg3", user)
+        self.assertNotIn("msg0", user)
+
+    def test_trim_history_limita_a_20(self):
+        import os, sys
+        os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import telegram_bot
+        hist = [(f"u{i}", f"m{i}") for i in range(30)]
+        telegram_bot._trim_history(hist)
+        self.assertEqual(len(hist), 20)
+        self.assertEqual(hist[0], ("u10", "m10"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
