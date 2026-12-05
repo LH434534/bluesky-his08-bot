@@ -417,18 +417,30 @@ class AIEngine:
         "lixo", "otário", "otario", "idiota", "burro", "ridículo", "ridiculo",
         "nojento", "escroto", "babaca", "imbecil", "retardado", "fdp", "vsf",
         "tnc", "vai se foder", "vai se fuder", "cala a boca", "cala boca",
-        "se mata", "ninguém liga", "ninguem liga", "ninguém te quer",
-        "ninguém pediu", "ninguem pediu", "cringe", "vergonha alheia",
-        "bosta", "merda", "chato", "insuportável", "insuportavel",
-        "para de postar", "some daqui", "cala a boca", "seu bosta",
+        "ninguém liga", "ninguem liga", "ninguém te quer",
+        "ninguém pediu", "ninguem pediu",
+        "insuportável", "insuportavel",
+        "para de postar", "some daqui", "seu bosta",
         "otario", "palhaço", "palhaco", "fracassado", "inútil", "inutil",
         "cuzão", "cuzao", "arrombado", "filho da puta", "vai tomar no cu",
+    )
+
+    # Autoagressão: nunca é "ataque" e nunca recebe comeback/piada.
+    SELF_HARM_MARKERS = (
+        "se mata", "me matar", "quero morrer", "vou me matar", "vou morrer",
+        "suicidio", "suicídio", "me cortar", "cortar os pulsos",
+        "não aguento mais viver", "nao aguento mais viver",
     )
 
     @classmethod
     def _is_hostile(cls, text):
         t = (text or "").lower()
         return any(m in t for m in cls.HOSTILE_MARKERS)
+
+    @classmethod
+    def _is_self_harm(cls, text):
+        t = (text or "").lower()
+        return any(m in t for m in cls.SELF_HARM_MARKERS)
 
     def generate_comeback(self, original, history=()):
         """Resposta afiada pra hater: 1 frase (max 200 chars), ironica,
