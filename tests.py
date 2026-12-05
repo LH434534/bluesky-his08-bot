@@ -1855,6 +1855,379 @@ class TestTelegramSeguranca(unittest.TestCase):
         self.assertNotIn("segurança defensiva", captured["sys"])
 
 
+class TestTelegramMelhorBot(unittest.TestCase):
+    """Telegram virou o melhor bot do mundo (de graca): setMyCommands no
+    boot, /start com teclado inline, callbacks, resposta progressiva,
+    /ping, /status, /modo, /perfil, anti-flood, voz Groq Whisper,
+    persistencia leve e 409 gracioso. Tudo mockado, sem rede real."""
+
+    class _FakeAI:
+        def __init__(self):
+            self.calls = []
+            self.reply = "resposta de teste"
+            self.transcribed = None
+
+        def generate_chat(self, text, history=(), memory="", persona=None):
+            self.calls.append(text)
+            return self.reply
+
+        def image_url(self, prompt):
+            return "https://image.pollinations.ai/prompt/x?model=flux"
+
+        def describe_image(self, path):
+            return "uma foto de teste"
+
+        def route_tools(self, message):
+            return "FERRAMENTA: " + message
+
+        def transcribe_audio(self, path):
+            return self.transcribed
+
+    class _FakeTG:
+        def __init__(self, placeholder_id=77, edit_ok=True):
+            self.calls = []
+            self.placeholder_id = placeholder_id
+            self.edit_ok = edit_ok
+
+        def __call__(self, method, payload=None, timeout=35):
+            self.calls.append((method, payload or {}))
+            if method == "sendMessage":
+                return {"ok": True, "result": {"message_id": self.placeholder_id}}
+            if method == "editMessageText":
+                return {"ok": self.edit_ok}
+            if method == "getMe":
+                return {"ok": True, "result": {"username": "minhasafadezasbot"}}
+            return {"ok": True}
+
+    def _load_tg(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
+        os.environ.pop("GROQ_API_KEY", None)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import telegram_bot
+        import ai_engine as aie
+        telegram_bot.ai = aie.AIEngine()  # reseta FakeAI de outro teste
+        telegram_bot.SEND_MIN_INTERVAL_S = 0  # sem sleep de throttle
+        telegram_bot._flood_stamps.clear()
+        telegram_bot._flood_warned_at.clear()
+        return telegram_bot
+
+    def _msg(self, chat_id, text, user_id=None, chat_type="private"):
+        return {"message_id": 1, "chat": {"id": chat_id, "type": chat_type},
+                "from": {"id": user_id or chat_id, "first_name": "Zé"}, "text": text}
+
+    def _cb(self, data, chat_id=202):
+        return {"id": "cb1", "from": {"id": chat_id, "first_name": "Zé"},
+                "message": {"message_id": 5, "chat": {"id": chat_id, "type": "private"}},
+                "data": data}
+
+    def test_start_tem_teclado_inline_e_setmycommands_no_boot(self):
+        tb = self._load_tg()
+        fake_tg = self._FakeTG()
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        tb.handle_message(self._msg(101, "/start"))
+        menus = [p for m, p in fake_tg.calls
+                 if m == "sendMessage" and p.get("reply_markup")]
+        self.assertEqual(len(menus), 1)
+        flat = [b for row in menus[0]["reply_markup"]["inline_keyboard"] for b in row]
+        datas = [b["callback_data"] for b in flat]
+        for want in ("tool:clima", "tool:fx", "tool:wiki", "tool:hora",
+                     "img", "search", "modo", "perfil", "help"):
+            self.assertIn(want, datas)
+        for b in flat:
+            self.assertLessEqual(len(b["callback_data"].encode()), 64)
+        self.assertTrue(any("segurança defensiva" in s.lower() for s in sent))
+        # setMyCommands no boot: main() com RUN_MINUTES=0 sai na hora
+        tmp = tempfile.mkdtemp()
+        tb.STATE_PATH = os.path.join(tmp, "telegram_state.json")
+        fake_tg2 = self._FakeTG()
+        tb.tg = fake_tg2
+        old_run = tb.RUN_MINUTES
+        tb.RUN_MINUTES = 0
+        try:
+            tb.main()
+        finally:
+            tb.RUN_MINUTES = old_run
+        cmds = [p for m, p in fake_tg2.calls if m == "setMyCommands"]
+        self.assertEqual(len(cmds), 1)
+        names = [c["command"] for c in cmds[0]["commands"]]
+        for want in ("start", "help", "menu", "search", "imagem", "modo",
+                     "perfil", "esquecer", "ping", "status"):
+            self.assertIn(want, names)
+
+    def test_callback_query_sempre_responde_answer_e_callback_curto(self):
+        tb = self._load_tg()
+        tb.ai = self._FakeAI()
+        fake_tg = self._FakeTG()
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append((cid, text))
+        for data in ("menu", "help", "perfil", "modo", "modo:curto",
+                     "tool:clima", "tool:fx", "tool:hora", "tool:wiki",
+                     "img", "search", "detalhes", "mais", "resumir",
+                     "novo", "desconhecido"):
+            fake_tg.calls.clear()
+            tb.handle_callback_query(self._cb(data))
+            answers = [p for m, p in fake_tg.calls if m == "answerCallbackQuery"]
+            self.assertEqual(len(answers), 1, f"callback {data} sem answerCallbackQuery")
+            self.assertEqual(answers[0]["callback_query_id"], "cb1")
+        for kb in (tb.main_keyboard("curto"), tb.main_keyboard("detalhado"),
+                   tb.reply_keyboard(True), tb.reply_keyboard(False)):
+            for row in kb["inline_keyboard"]:
+                for b in row:
+                    self.assertLessEqual(len(b["callback_data"].encode()), 64)
+
+    def test_ping_e_status_sem_segredo(self):
+        tb = self._load_tg()
+        os.environ["GROQ_API_KEY"] = "segredo-fake-123"
+        try:
+            fake_tg = self._FakeTG()
+            tb.tg = fake_tg
+            sent = []
+            tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+            tb.updates_processed = 7
+            tb.handle_message(self._msg(303, "/ping"))
+            tb.handle_message(self._msg(303, "/status"))
+            self.assertTrue(any("pong" in s for s in sent))
+            status = [s for s in sent if "status do bot" in s]
+            self.assertEqual(len(status), 1)
+            self.assertIn("7", status[0])  # updates processados
+            self.assertNotIn("segredo-fake-123", status[0])
+            self.assertNotIn("dummy", status[0])
+            self.assertNotIn("TELEGRAM_BOT_TOKEN", status[0])
+            self.assertNotIn("GROQ_API_KEY", status[0])
+        finally:
+            os.environ.pop("GROQ_API_KEY", None)
+
+    def test_modo_curto_trunca_e_detalhado_mostra_tudo_e_perfil(self):
+        tb = self._load_tg()
+        fake = self._FakeAI()
+        fake.reply = "x " * 400  # 800 chars
+        tb.ai = fake
+        fake_tg = self._FakeTG()
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        chat = 404
+        tb.handle_message(self._msg(chat, "/modo curto", user_id=404))
+        self.assertEqual(tb.get_modo(chat), "curto")
+        fake_tg.calls.clear()
+        tb.handle_message(self._msg(chat, "me explica phishing", user_id=404))
+        edits = [p for m, p in fake_tg.calls if m == "editMessageText"]
+        self.assertEqual(len(edits), 1)
+        self.assertLessEqual(len(edits[0]["text"]), 450)
+        flat = [b["callback_data"] for row in edits[0]["reply_markup"]["inline_keyboard"]
+                for b in row]
+        self.assertIn("detalhes", flat)
+        tb.handle_message(self._msg(chat, "/modo detalhado", user_id=404))
+        self.assertEqual(tb.get_modo(chat), "detalhado")
+        fake_tg.calls.clear()
+        tb.handle_message(self._msg(chat, "me explica phishing", user_id=404))
+        edits = [p for m, p in fake_tg.calls if m == "editMessageText"]
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(len(edits[0]["text"]), len(fake.reply))
+        tb.handle_message(self._msg(chat, "meu nome é Zé e moro em Recife", user_id=404))
+        sent.clear()
+        tb.handle_message(self._msg(chat, "/perfil", user_id=404))
+        perfil = sent[-1]
+        self.assertIn("Zé", perfil)
+        self.assertIn("Recife", perfil)
+        self.assertIn("detalhado", perfil)
+
+    def test_antiflood_barra_9o_pedido(self):
+        tb = self._load_tg()
+        fake = self._FakeAI()
+        tb.ai = fake
+        fake_tg = self._FakeTG()
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        for i in range(9):
+            tb.handle_message(self._msg(505, f"oi {i}", user_id=505))
+        self.assertEqual(len(fake.calls), 8)
+        self.assertTrue(any("8 mensagens por minuto" in s or "calma" in s for s in sent))
+
+    def test_edicao_progressiva_edita_placeholder_e_cai_para_send_se_falhar(self):
+        tb = self._load_tg()
+        fake = self._FakeAI()
+        fake.reply = "resposta final aqui"
+        tb.ai = fake
+        # (a) edita o placeholder, sem mandar via send()
+        fake_tg = self._FakeTG(placeholder_id=77, edit_ok=True)
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        tb.handle_message(self._msg(606, "oi", user_id=606))
+        placeholders = [p for m, p in fake_tg.calls
+                        if m == "sendMessage" and p.get("text") == tb.PLACEHOLDER]
+        self.assertEqual(len(placeholders), 1)
+        edits = [p for m, p in fake_tg.calls if m == "editMessageText"]
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0]["text"], "resposta final aqui")
+        self.assertEqual(edits[0]["message_id"], 77)
+        self.assertEqual(sent, [])
+        # (b) edit falha -> cai para send()
+        fake_tg2 = self._FakeTG(placeholder_id=78, edit_ok=False)
+        tb.tg = fake_tg2
+        sent2 = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent2.append(text)
+        tb.handle_message(self._msg(607, "oi", user_id=607))
+        edits2 = [p for m, p in fake_tg2.calls if m == "editMessageText"]
+        self.assertEqual(len(edits2), 1)
+        self.assertIn("resposta final aqui", sent2)
+
+    def test_voz_sem_chave_explica_e_com_chave_transcreve(self):
+        tb = self._load_tg()
+        fake = self._FakeAI()
+        tb.ai = fake
+        fake_tg = self._FakeTG()
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        orig_download = tb.download_file
+        voice_msg = {"message_id": 1, "chat": {"id": 707, "type": "private"},
+                     "from": {"id": 707, "first_name": "Zé"},
+                     "voice": {"file_id": "voz123", "duration": 3}}
+        try:
+            # (a) sem chave: explica, sem baixar nada e sem chamar a IA
+            os.environ.pop("GROQ_API_KEY", None)
+            tb.download_file = lambda fid: (_ for _ in ()).throw(
+                AssertionError("nao devia baixar audio sem chave"))
+            tb.handle_message(voice_msg)
+            self.assertEqual(fake.calls, [])
+            self.assertTrue(any("Groq" in s and "texto" in s for s in sent))
+            # (b) com chave mockada: transcreve e alimenta o chat
+            os.environ["GROQ_API_KEY"] = "fake-key"
+            fake.transcribed = "como me protejo de phishing?"
+            fd, path = tempfile.mkstemp(suffix=".ogg")
+            os.write(fd, b"fake-ogg-bytes")
+            os.close(fd)
+            tb.download_file = lambda file_id: path
+            sent.clear()
+            tb.handle_message(voice_msg)
+            self.assertIn("como me protejo de phishing?", fake.calls)
+            self.assertFalse(os.path.exists(path), "ogg temporario nao apagado")
+        finally:
+            os.environ.pop("GROQ_API_KEY", None)
+            tb.download_file = orig_download
+
+    def test_save_load_state_so_modo_e_memoria(self):
+        tb = self._load_tg()
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "telegram_state.json")
+        tb.prefs.clear()
+        tb.memory.clear()
+        tb.prefs[808] = "curto"
+        tb.memory[808] = {"nome": "Zé", "gosta": ["futebol"]}
+        tb.history[808] = [("Zé", "segredo da conversa")]
+        try:
+            self.assertTrue(tb.save_state(path))
+            with open(path, encoding="utf-8") as f:
+                raw = f.read()
+            self.assertIn("curto", raw)
+            self.assertIn("Zé", raw)
+            self.assertNotIn("segredo da conversa", raw)
+            self.assertNotIn("history", raw)
+            tb.prefs.clear()
+            tb.memory.clear()
+            self.assertTrue(tb.load_state(path))
+            self.assertEqual(tb.prefs.get(808), "curto")
+            self.assertEqual(tb.memory.get(808), {"nome": "Zé", "gosta": ["futebol"]})
+        finally:
+            tb.prefs.pop(808, None)
+            tb.memory.pop(808, None)
+            tb.history.pop(808, None)
+
+    def test_409_conflict_encerra_sem_excecao(self):
+        tb = self._load_tg()
+        tmp = tempfile.mkdtemp()
+        tb.STATE_PATH = os.path.join(tmp, "telegram_state.json")
+        calls = []
+
+        def fake_tg(method, payload=None, timeout=35):
+            calls.append(method)
+            if method == "getMe":
+                return {"ok": True, "result": {"username": "minhasafadezasbot"}}
+            if method == "getUpdates":
+                return {"ok": False, "error_code": 409,
+                        "description": "Conflict: terminated by other getUpdates request"}
+            return {"ok": True}
+
+        tb.tg = fake_tg
+        old_run = tb.RUN_MINUTES
+        tb.RUN_MINUTES = 110
+        try:
+            tb.main()  # nao pode levantar excecao nem rodar para sempre
+        finally:
+            tb.RUN_MINUTES = old_run
+        self.assertEqual(calls.count("getUpdates"), 1)
+        self.assertIn("setMyCommands", calls)
+
+    def test_tg_429_espera_retry_after_e_retenta(self):
+        import importlib
+        tb = self._load_tg()
+        # testes anteriores mockam tb.tg; recarrega o modulo p/ ter o tg() real
+        importlib.reload(tb)
+        tb.SEND_MIN_INTERVAL_S = 0
+        import urllib.request
+        import urllib.error
+        import io
+        calls = {"n": 0}
+        real_urlopen = urllib.request.urlopen
+
+        def fake_urlopen(req, timeout=35):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                body = io.BytesIO(b'{"ok": false, "parameters": {"retry_after": 1}}')
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, body)
+
+            class Resp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self):
+                    return b'{"ok": true, "result": {}}'
+
+            return Resp()
+
+        urllib.request.urlopen = fake_urlopen
+        try:
+            out = tb.tg("getMe")
+        finally:
+            urllib.request.urlopen = real_urlopen
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(calls["n"], 2)
+
+    def test_search_funciona_e_aparece_no_help_e_menu(self):
+        tb = self._load_tg()
+        fake = self._FakeAI()
+        fake.reply = "o flamengo venceu por 2 a 0"
+        tb.ai = fake
+        fake_tg = self._FakeTG()
+        tb.tg = fake_tg
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        tb.handle_message(self._msg(909, "/search quem ganhou o jogo?", user_id=909))
+        self.assertTrue(any("quem ganhou o jogo" in c for c in fake.calls))
+        tb.handle_message(self._msg(909, "/help", user_id=909))
+        self.assertTrue(any("/search" in s for s in sent))
+        tb.handle_message(self._msg(909, "/search", user_id=909))
+        self.assertTrue(any("/search" in s for s in sent))
+        flat = [b["callback_data"] for row in tb.main_keyboard("detalhado")["inline_keyboard"]
+                for b in row]
+        self.assertIn("search", flat)
+
+    def test_transcribe_audio_sem_chave_retorna_none(self):
+        import ai_engine
+        os.environ.pop("GROQ_API_KEY", None)
+        eng = ai_engine.AIEngine()
+        self.assertIsNone(eng.transcribe_audio("/tmp/inexistente.ogg"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
