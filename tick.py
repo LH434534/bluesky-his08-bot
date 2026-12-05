@@ -56,12 +56,8 @@ if not ba.has_creds(cfg):
     sys.exit(1)
 
 client = ba.BskyClient(cfg)
-try:
-    client.login()
-    print("[ok] login realizado. did =", client.did)
-except RuntimeError as e:
-    print("[falha] login:", e)
-    sys.exit(1)
+# login acontece depois do load_state (seção 0, antes do modo diag), para que
+# um 401 ganhe backoff persistente + alerta em vez de crash em loop a cada disparo.
 
 ai = aie.AIEngine()
 ia_ok = ai.available()
@@ -206,7 +202,27 @@ def load_state():
     return st
 
 
+def _sanitize_state(st):
+    """Corrige tipos do state.json: um valor com tipo errado (ex.: string onde
+    era lista) derrubava o tick em vários pontos sem try. Corrige e segue."""
+    for _k in ("seen_uris", "authors_today", "reply_history", "post_history",
+               "fans_seen", "blocked_dids", "action_log"):
+        if not isinstance(st.get(_k), list):
+            st[_k] = []
+    for _k in ("likes", "replies", "posts", "follows", "comebacks", "dms_today",
+               "voice_today", "blocked_dids_count", "crash_seq", "nicho_kw_idx"):
+        if not isinstance(st.get(_k), (int, float)):
+            st[_k] = 0
+    for _k in ("metrics", "cb_bsky", "cb_ia", "cb_gh", "incidents",
+               "author_last_ts", "sched_done"):
+        if not isinstance(st.get(_k), dict):
+            st[_k] = {}
+    return st
+
+
 state = load_state()
+
+_sanitize_state(state)
 
 # ------------------------------------------------ camada de auto-manutenção (bot_ops)
 import bot_ops as bops
@@ -372,7 +388,11 @@ def save_state():
             json.dump(state, f, ensure_ascii=False)
     except Exception as e:
         print("[state] erro ao gravar cache local:", e)
-    content = base64.b64encode(json.dumps(state, ensure_ascii=False).encode()).decode()
+    try:
+        content = base64.b64encode(json.dumps(state, ensure_ascii=False).encode()).decode()
+    except Exception as e:
+        print("[state] erro ao serializar estado:", e)
+        return
     for attempt in range(3):
         try:
             code, existing = gh_api("GET", f"/repos/{REPO}/contents/state.json")
@@ -437,7 +457,10 @@ def _log_crash_and_exit(exc_type, exc_value, tb):
                          f"O bot travou {state['crash_seq']} vezes seguidas.\n\n"
                          f"Último erro: {exc_type.__name__}: {exc_value}\n\n"
                          "Cheque os logs da última execução no Actions.")
-    save_state()
+    try:
+        save_state()
+    except Exception as e:
+        print("[crash] save_state falhou ao sair:", e)
     sys.__excepthook__(exc_type, exc_value, tb)
 
 
@@ -551,6 +574,23 @@ def mood_templates():
     return [t for t in (alt + base) if t not in state["reply_history"]]
 
 
+# ------------------------------------------------------------ 0) login (depois do load_state)
+# Sem early-exit quando bloqueado: o modo proteção é só-leitura por desenho
+# (o tick segue lendo e atualizando o heartbeat, sem escrever); o bloqueio
+# só impede escritas. Um 401 aqui ganha backoff + alerta (abaixo).
+try:
+    client.login()
+    print("[ok] login realizado. did =", client.did)
+except RuntimeError as e:
+    print("[falha] login:", e)
+    if "401" in str(e):
+        _set_block(asp.get("block_ratelimit_min", 30), "bsky.login_401", str(e))
+        open_alert_issue("[BOT] login Bluesky 401 (App Password inválida)",
+                         "client.login() falhou com HTTP 401. Verifique/rotacione o "
+                         "secret BSKY_APP_PASSWORD.")
+    sys.exit(1)
+
+
 # ------------------------------------------------------------ 0) modo diag (só leitura)
 diag_notif = os.environ.get("BSKY_DIAG_NOTIF", "").strip().lower() in ("1", "true", "yes", "sim")
 if diag_notif:
@@ -593,115 +633,7 @@ METRICS.inc("ticks")
 save_state()
 
 
-# ------------------------------------------------------------ 1) contexto
-timeline_posts = []
-try:
-    tl = client.timeline(limit=30)
-    timeline_posts = [it for it in tl.get("feed", []) if it.get("post")]
-    BSKY_CB.record_success()
-    print(f"[contexto] timeline lida: {len(timeline_posts)} posts")
-except RuntimeError as e:
-    print("  [erro timeline]", e)
-    METRICS.error("bsky.timeline")
-    BSKY_CB.record_failure()
-
-trending_posts = []
-trending_topics = []
-_TOPICS_USED_THIS_RUN = set()
-if auto.get("trending_enabled", True):
-    try:
-        hot = client.get_popular(limit=20)
-        trending_posts = [it for it in hot.get("feed", []) if it.get("post")]
-        if trending_posts:
-            BSKY_CB.record_success()
-            print(f"[contexto] posts em alta lidos: {len(trending_posts)}")
-    except RuntimeError as e:
-        if "MethodNotImplemented" in str(e) or "501" in str(e):
-            # feed "em alta" removido do PDS atual: não é falha do bot, é falta de feature
-            print("  [trending] feed 'em alta' indisponível no PDS — usando busca por nicho")
-        else:
-            print("  [erro trending]", e)
-            METRICS.error("bsky.trending")
-            BSKY_CB.record_failure()
-    if not trending_posts:
-        try:
-            tt = client.get_trending_topics(limit=10)
-            trending_topics = [t.get("topic", "") for t in tt.get("trending", []) if t.get("topic")]
-            if trending_topics:
-                print(f"[contexto] tópicos em alta: {', '.join(trending_topics[:3])}")
-                try:
-                    hot2 = client.search_posts(trending_topics[0], limit=15)
-                    trending_posts = [it for it in hot2.get("posts", []) if it.get("uri")]
-                    print(f"[contexto] posts do tópico em alta: {len(trending_posts)}")
-                except RuntimeError as e:
-                    if "MethodNotImplemented" not in str(e) and "501" not in str(e):
-                        print("  [erro trending]", e)
-                        METRICS.error("bsky.trending")
-        except RuntimeError as e:
-            if "MethodNotImplemented" not in str(e) and "501" not in str(e):
-                print("  [erro trending]", e)
-                METRICS.error("bsky.trending")
-    # descoberta de nicho rotativa: cada tick usa uma keyword diferente (autonomia)
-    if not trending_posts and niche_keywords:
-        idx = state.get("nicho_kw_idx", 0) % len(niche_keywords)
-        kw = niche_keywords[idx]
-        state["nicho_kw_idx"] = (idx + 1) % len(niche_keywords)
-        try:
-            r = client.search_posts(kw, limit=search_limit)
-            posts = [it for it in r.get("posts", []) if it.get("uri")]
-            if posts:
-                trending_posts = posts
-                print(f"[contexto] busca '{kw}': {len(posts)} posts")
-        except RuntimeError as e:
-            if "MethodNotImplemented" not in str(e) and "501" not in str(e):
-                print("  [erro trending]", e)
-                METRICS.error("bsky.trending")
-
-force_post = os.environ.get("BSKY_FORCE_POST", "").strip().lower() in ("1", "true", "yes", "sim")
-force_bio = os.environ.get("BSKY_FORCE_BIO", "").strip().lower() in ("1", "true", "yes", "sim")
-force_avatar = os.environ.get("BSKY_FORCE_AVATAR", "").strip().lower() in ("1", "true", "yes", "sim")
-
-# janela noturna e presença
-_sp = _sp_now()
-now_min = _sp.hour * 60 + _sp.minute
-night_start = asp.get("night_start_min", 1410)   # 23:30
-night_end = asp.get("night_end_min", 450)        # 07:30
-is_night = now_min >= night_start or now_min < night_end
-act_prob = asp.get("act_prob_night", 0.15) if is_night else asp.get("act_prob_day", 0.9)
-human_awake = force_post or force_bio or force_avatar or random.random() < act_prob
-if not human_awake:
-    print("[humano] este tick o dono não mexeu no perfil (ausente). nada feito.")
-    print("[i] tick concluído.")
-    sys.exit(FINAL_EXIT)
-if is_night:
-    print("[humano] horário noturno — modo repouso (sem interação social)")
-else:
-    print("[humano] perfil ativo neste tick")
-
-max_likes_tick = auto.get("max_likes_per_tick", 4)
-max_replies_tick = auto.get("max_replies_per_tick", 2)
-max_likes_day = asp.get("max_likes_per_day", 60)
-max_replies_day = asp.get("max_replies_per_day", 20)
-max_likes_hour = asp.get("max_likes_per_hour", 10)
-max_replies_hour = asp.get("max_replies_per_hour", 4)
-likes_done = 0
-replies_done = 0
-follows_back_done = 0
-likes_back_done = 0
-rate_limited = False
-
-# ---- anti-ban extremo: modo proteção persistente + rate headers do PDS
-block_reason = _blocked_reason()
-if block_reason:
-    print(f"[anti-ban] {block_reason} — apenas leitura neste tick")
-_rate_now = _rate_remaining()
-if _rate_now >= 0 and _rate_now <= asp.get("min_rate_remaining", 3):
-    print(f"[anti-ban] PDS rate limit baixo ({_rate_now}) — sem escrita neste tick")
-    rate_limited = True
-social_ok = (not is_night) and (not rate_limited) and bsky_ok and (not block_reason) \
-            and burst_ok() and social_gap_ok()
-if not social_ok and not block_reason and not is_night and bsky_ok and not rate_limited:
-    print("[anti-ban] guarda anti-rajada ativa (burst/gap) — sem interação social neste tick")
+rate_limited = False  # antes da seção 1: rate_stop() já pode ser chamado pelas leituras
 
 
 def rate_stop(exc):
@@ -736,6 +668,121 @@ def rate_stop(exc):
                       action="parar_tick", outcome="ok")
         print("  [anti-ban] erro de servidor detectado — parando ações deste tick")
     return True
+
+
+# ------------------------------------------------------------ 1) contexto
+timeline_posts = []
+try:
+    tl = client.timeline(limit=30)
+    timeline_posts = [it for it in tl.get("feed", []) if it.get("post")]
+    BSKY_CB.record_success()
+    print(f"[contexto] timeline lida: {len(timeline_posts)} posts")
+except RuntimeError as e:
+    rate_stop(e)
+    print("  [erro timeline]", e)
+    METRICS.error("bsky.timeline")
+    BSKY_CB.record_failure()
+
+trending_posts = []
+trending_topics = []
+_TOPICS_USED_THIS_RUN = set()
+if auto.get("trending_enabled", True):
+    try:
+        hot = client.get_popular(limit=20)
+        trending_posts = [it for it in hot.get("feed", []) if it.get("post")]
+        if trending_posts:
+            BSKY_CB.record_success()
+            print(f"[contexto] posts em alta lidos: {len(trending_posts)}")
+    except RuntimeError as e:
+        if "MethodNotImplemented" in str(e) or "501" in str(e):
+            # feed "em alta" removido do PDS atual: não é falha do bot, é falta de feature
+            print("  [trending] feed 'em alta' indisponível no PDS — usando busca por nicho")
+        else:
+            rate_stop(e)
+            print("  [erro trending]", e)
+            METRICS.error("bsky.trending")
+            BSKY_CB.record_failure()
+    if not trending_posts:
+        try:
+            tt = client.get_trending_topics(limit=10)
+            trending_topics = [t.get("topic", "") for t in tt.get("trending", []) if t.get("topic")]
+            if trending_topics:
+                print(f"[contexto] tópicos em alta: {', '.join(trending_topics[:3])}")
+                try:
+                    hot2 = client.search_posts(trending_topics[0], limit=15)
+                    trending_posts = [it for it in hot2.get("posts", []) if it.get("uri")]
+                    print(f"[contexto] posts do tópico em alta: {len(trending_posts)}")
+                except RuntimeError as e:
+                    if "MethodNotImplemented" not in str(e) and "501" not in str(e):
+                        rate_stop(e)
+                        print("  [erro trending]", e)
+                        METRICS.error("bsky.trending")
+        except RuntimeError as e:
+            if "MethodNotImplemented" not in str(e) and "501" not in str(e):
+                rate_stop(e)
+                print("  [erro trending]", e)
+                METRICS.error("bsky.trending")
+    # descoberta de nicho rotativa: cada tick usa uma keyword diferente (autonomia)
+    if not trending_posts and niche_keywords:
+        idx = state.get("nicho_kw_idx", 0) % len(niche_keywords)
+        kw = niche_keywords[idx]
+        state["nicho_kw_idx"] = (idx + 1) % len(niche_keywords)
+        try:
+            r = client.search_posts(kw, limit=search_limit)
+            posts = [it for it in r.get("posts", []) if it.get("uri")]
+            if posts:
+                trending_posts = posts
+                print(f"[contexto] busca '{kw}': {len(posts)} posts")
+        except RuntimeError as e:
+            if "MethodNotImplemented" not in str(e) and "501" not in str(e):
+                rate_stop(e)
+                print("  [erro trending]", e)
+                METRICS.error("bsky.trending")
+
+force_post = os.environ.get("BSKY_FORCE_POST", "").strip().lower() in ("1", "true", "yes", "sim")
+force_bio = os.environ.get("BSKY_FORCE_BIO", "").strip().lower() in ("1", "true", "yes", "sim")
+force_avatar = os.environ.get("BSKY_FORCE_AVATAR", "").strip().lower() in ("1", "true", "yes", "sim")
+
+# janela noturna e presença
+_sp = _sp_now()
+now_min = _sp.hour * 60 + _sp.minute
+night_start = asp.get("night_start_min", 1410)   # 23:30
+night_end = asp.get("night_end_min", 450)        # 07:30
+is_night = now_min >= night_start or now_min < night_end
+act_prob = asp.get("act_prob_night", 0.15) if is_night else asp.get("act_prob_day", 0.9)
+human_awake = force_post or force_bio or force_avatar or random.random() < act_prob
+if not human_awake:
+    print("[humano] este tick o dono não mexeu no perfil (ausente). nada feito.")
+    print("[i] tick concluído.")
+    sys.exit(FINAL_EXIT)
+if is_night:
+    print("[humano] horário noturno — modo repouso (sem interação social)")
+else:
+    print("[humano] perfil ativo neste tick")
+
+max_likes_tick = auto.get("max_likes_per_tick", 4)
+max_replies_tick = auto.get("max_replies_per_tick", 2)
+max_likes_day = asp.get("max_likes_per_day", 60)
+max_replies_day = asp.get("max_replies_per_day", 20)
+max_likes_hour = asp.get("max_likes_per_hour", 10)
+max_replies_hour = asp.get("max_replies_per_hour", 4)
+likes_done = 0
+replies_done = 0
+follows_back_done = 0
+likes_back_done = 0
+
+# ---- anti-ban extremo: modo proteção persistente + rate headers do PDS
+block_reason = _blocked_reason()
+if block_reason:
+    print(f"[anti-ban] {block_reason} — apenas leitura neste tick")
+_rate_now = _rate_remaining()
+if _rate_now >= 0 and _rate_now <= asp.get("min_rate_remaining", 3):
+    print(f"[anti-ban] PDS rate limit baixo ({_rate_now}) — sem escrita neste tick")
+    rate_limited = True
+social_ok = (not is_night) and (not rate_limited) and bsky_ok and (not block_reason) \
+            and burst_ok() and social_gap_ok()
+if not social_ok and not block_reason and not is_night and bsky_ok and not rate_limited:
+    print("[anti-ban] guarda anti-rajada ativa (burst/gap) — sem interação social neste tick")
 
 
 def do_like(info):
@@ -1061,6 +1108,7 @@ if social_ok and comment_cfg.get("enabled", True):
         except RuntimeError:
             pass
     except RuntimeError as e:
+        rate_stop(e)
         print("  [erro notifications]", e)
         METRICS.error("bsky.notifications")
         BSKY_CB.record_failure()
@@ -1289,6 +1337,7 @@ if social_ok and ev2.get("enabled", True):
         except RuntimeError:
             pass
     except RuntimeError as e:
+        rate_stop(e)
         print("  [erro notif v2]", e)
         METRICS.error("bsky.notifications")
         BSKY_CB.record_failure()
@@ -1636,6 +1685,7 @@ if apx_on and bsky_ok and not block_reason:
                         if random.random() < net_cfg.get("prob", 0.35):
                             do_network_follow(f.get("did", ""), f.get("handle", "?"))
             except RuntimeError as e:
+                rate_stop(e)
                 print("  [erro rede]", e)
                 BSKY_CB.record_failure()
 
@@ -1653,9 +1703,12 @@ if apx_on and bsky_ok and not block_reason:
                     do_boost(info)
 
 # S4 radar + S9 auto-afinação + S6 auto-cura (leitura/estado: rodam mesmo em modo proteção)
-collect_radar(trending_posts, trending_topics)
-self_tune()
-self_heal()
+try:
+    collect_radar(trending_posts, trending_topics)
+    self_tune()
+    self_heal()
+except Exception as e:
+    print("[radar] erro em radar/auto-afinação/auto-cura (tick segue):", e)
 
 
 # ------------------------------------------------------------ 4) postar
@@ -1832,19 +1885,26 @@ if not rate_limited and bsky_ok and not block_reason:
     cur_min = _sp_now().hour * 60 + _sp_now().minute
     jit = asp.get("schedule_jitter_min", 20)
     for s in cfg.get("schedule", []):
+        if not isinstance(s, dict):
+            print("  [schedule] item inválido ignorado:", type(s).__name__)
+            continue
         if s.get("action") != "post":
             continue
-        target = s["hour"] * 60 + s["minute"]
-        # jitter determinístico por dia: humano não posta sempre no minuto redondo
-        seed = day_seed(f"sched:{s['hour']:02d}:{s['minute']:02d}")
+        try:
+            target = s["hour"] * 60 + s["minute"]
+            # jitter determinístico por dia: humano não posta sempre no minuto redondo
+            seed = day_seed(f"sched:{s['hour']:02d}:{s['minute']:02d}")
+            sched_key = f"{s['hour']:02d}:{s['minute']:02d}"
+            texto = s["content"]
+        except (KeyError, TypeError, AttributeError, ValueError) as e:
+            print(f"  [schedule] item malformado ignorado: {e}")
+            continue
         target += (seed % (2 * jit + 1)) - jit
         # janela de 15 min (cron */30 pode atrasar com g4f lento) + guarda anti-duplicata
         if abs(cur_min - target) > 15:
             continue
-        sched_key = f"{s['hour']:02d}:{s['minute']:02d}"
         if state.get("sched_done", {}).get(sched_key) == today():
             continue
-        texto = s["content"]
         if ia_use:
             try:
                 texto = ai.generate_post(history=state["post_history"])
