@@ -1269,6 +1269,412 @@ class TestTelegramPower(unittest.TestCase):
         self.assertEqual(hist[0], ("u10", "m10"))
 
 
+class TestTelegramMax(unittest.TestCase):
+    """Telegram no teto gratis: 4 providers com chave novos, ferramentas
+    sem chave + roteador, deadline global 45s, teto 900 chars, memoria
+    por chat, /esquecer, /imagem e limpeza de temporarios de midia."""
+
+    _ALL_KEYED = ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+                  "NVIDIA_API_KEY", "ZAI_API_KEY", "SAMBANOVA_API_KEY",
+                  "COHERE_API_KEY")
+
+    def _clear_keys(self):
+        for k in self._ALL_KEYED:
+            os.environ.pop(k, None)
+
+    # --- novos providers com chave ---
+    def _keyed_url_modelo(self, env, url_part, model):
+        import ai_engine
+        self._clear_keys()
+        os.environ[env] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            seen = {}
+
+            def fake_post(url, payload, headers, timeout=40):
+                seen["url"] = url
+                seen["model"] = payload.get("model")
+                return {"choices": [{"message": {"content": "fala mano"}}]}
+
+            eng._post_json = fake_post
+            provider = [p for p, e in ai_engine.AIEngine._KEYED_ENVS.items() if e == env][0]
+            out = eng._keyed_call(provider, "sys", "oi")
+            self.assertEqual(out, "fala mano")
+            self.assertIn(url_part, seen["url"])
+            self.assertEqual(seen["model"], model)
+        finally:
+            self._clear_keys()
+
+    def test_keyed_nvidia_url_e_modelo(self):
+        self._keyed_url_modelo("NVIDIA_API_KEY", "integrate.api.nvidia.com",
+                               "nvidia/nemotron-3-ultra-550b-a55b")
+
+    def test_keyed_zai_url_e_modelo(self):
+        self._keyed_url_modelo("ZAI_API_KEY", "api.z.ai/api/paas/v4", "glm-4.7-flash")
+
+    def test_keyed_sambanova_url_e_modelo(self):
+        self._keyed_url_modelo("SAMBANOVA_API_KEY", "api.sambanova.ai", "gpt-oss-120b")
+
+    def test_keyed_cohere_url_e_modelo(self):
+        self._keyed_url_modelo("COHERE_API_KEY", "api.cohere.ai/compatibility/v1", "command-a")
+
+    def test_keyed_chat_falha_de_um_nao_trava_outros(self):
+        import ai_engine
+        self._clear_keys()
+        os.environ["NVIDIA_API_KEY"] = "fake"
+        os.environ["GROQ_API_KEY"] = "fake"
+        try:
+            eng = ai_engine.AIEngine()
+
+            def fake_call(provider, system, user, timeout_s=15):
+                if provider == "nvidia":
+                    return None  # provider fora do ar
+                if provider == "groq":
+                    return "resposta groq"
+                return None
+
+            eng._keyed_call = fake_call
+            self.assertEqual(eng._keyed_chat("sys", "oi"), "resposta groq")
+        finally:
+            self._clear_keys()
+
+    def test_keyed_chat_sem_nenhuma_chave_retorna_none(self):
+        import ai_engine
+        self._clear_keys()
+        eng = ai_engine.AIEngine()
+        self.assertIsNone(eng._keyed_chat("sys", "oi"))
+
+    # --- ferramentas sem chave ---
+    class _FakeResp:
+        def __init__(self, body):
+            self._body = body if isinstance(body, bytes) else body.encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return self._body
+
+    def _mock_urlopen(self, routes):
+        """routes: lista de (substring_da_url, body_ou_excecao). Retorna (fake, chamadas)."""
+        calls = []
+
+        def fake(req, timeout=8):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            calls.append(url)
+            for part, body in routes:
+                if part in url:
+                    if isinstance(body, Exception):
+                        raise body
+                    return self._FakeResp(body)
+            raise RuntimeError("url nao mapeada: " + url)
+
+        return fake, calls
+
+    def test_tool_weather_parseia_wttr_e_cacheia(self):
+        import ai_engine
+        import urllib.request
+        eng = ai_engine.AIEngine()
+        fixture = json.dumps({
+            "current_condition": [{"temp_C": "19", "FeelsLikeC": "20", "humidity": "93",
+                                   "lang_pt": [{"value": "Chuva fraca"}]}],
+            "weather": [{"mintempC": "17", "maxtempC": "24"}]})
+        fake, calls = self._mock_urlopen([("wttr.in", fixture)])
+        real = urllib.request.urlopen
+        urllib.request.urlopen = fake
+        try:
+            out1 = eng.tool_weather("São Paulo")
+            out2 = eng.tool_weather("São Paulo")
+        finally:
+            urllib.request.urlopen = real
+        self.assertIn("19°C", out1)
+        self.assertIn("Chuva fraca", out1)
+        self.assertIn("17°C", out1)
+        self.assertEqual(out1, out2)
+        self.assertEqual(len(calls), 1)  # segunda veio do cache
+
+    def test_tool_weather_fallback_open_meteo(self):
+        import ai_engine
+        import urllib.request
+        eng = ai_engine.AIEngine()
+        geo = json.dumps([{"lat": "-23.55", "lon": "-46.63"}])
+        om = json.dumps({"current": {"temperature_2m": 19.0, "relative_humidity_2m": 93,
+                                     "weather_code": 61},
+                         "daily": {"temperature_2m_min": [17.0], "temperature_2m_max": [24.0]}})
+        fake, _ = self._mock_urlopen([
+            ("wttr.in", RuntimeError("fora")),
+            ("wttr.is", RuntimeError("fora")),
+            ("nominatim", geo),
+            ("open-meteo", om)])
+        real = urllib.request.urlopen
+        urllib.request.urlopen = fake
+        try:
+            out = eng.tool_weather("São Paulo")
+        finally:
+            urllib.request.urlopen = real
+        self.assertIn("19", out)
+        self.assertIn("chuva fraca", out)
+
+    def test_tool_fx_frankfurter_e_fallback(self):
+        import ai_engine
+        import urllib.request
+        eng = ai_engine.AIEngine()
+        fake, _ = self._mock_urlopen([
+            ("frankfurter", json.dumps({"rates": {"BRL": 5.7035}}))])
+        real = urllib.request.urlopen
+        urllib.request.urlopen = fake
+        try:
+            out = eng.tool_fx("USD", "BRL")
+        finally:
+            urllib.request.urlopen = real
+        self.assertIn("1 USD = 5.7035 BRL", out)
+        eng2 = ai_engine.AIEngine()
+        fake2, _ = self._mock_urlopen([
+            ("frankfurter", RuntimeError("fora")),
+            ("er-api", json.dumps({"rates": {"BRL": 5.7}}))])
+        urllib.request.urlopen = fake2
+        try:
+            out2 = eng2.tool_fx("USD", "BRL")
+        finally:
+            urllib.request.urlopen = real
+        self.assertIn("1 USD = 5.7 BRL", out2)
+
+    def test_tool_wiki_resumo(self):
+        import ai_engine
+        import urllib.request
+        eng = ai_engine.AIEngine()
+        fake, _ = self._mock_urlopen([
+            ("wikipedia", json.dumps({"extract": "Lil Peep foi um rapper americano."}))])
+        real = urllib.request.urlopen
+        urllib.request.urlopen = fake
+        try:
+            out = eng.tool_wiki("Lil Peep")
+        finally:
+            urllib.request.urlopen = real
+        self.assertIn("Lil Peep foi um rapper", out)
+
+    def test_tool_calc(self):
+        import ai_engine
+        self.assertEqual(ai_engine.AIEngine.tool_calc("2+2*3"), "2+2*3 = 8")
+        self.assertEqual(ai_engine.AIEngine.tool_calc("10/4"), "10/4 = 2.5")
+        self.assertIn("1024", ai_engine.AIEngine.tool_calc("2^10"))
+        self.assertEqual(ai_engine.AIEngine.tool_calc("__import__('os')"), "")
+        self.assertEqual(ai_engine.AIEngine.tool_calc("1/0"), "")
+        self.assertEqual(ai_engine.AIEngine.tool_calc("ola"), "")
+
+    def test_route_tools(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        eng.tool_weather = lambda city="São Paulo": f"CLIMA {city}"
+        eng.tool_fx = lambda base="USD", target="BRL": "FX"
+        eng.tool_wiki = lambda topic: f"WIKI {topic}"
+        self.assertIn("CLIMA Recife", eng.route_tools("qual o clima em Recife?"))
+        self.assertIn("CLIMA São Paulo", eng.route_tools("vai chover hoje?"))
+        self.assertIn("FX", eng.route_tools("quanto tá o dólar?"))
+        self.assertIn("WIKI um buraco negro", eng.route_tools("o que é um buraco negro?"))
+        self.assertIn("São Paulo", eng.route_tools("que horas são?"))
+        self.assertIn("12*8 = 96", eng.route_tools("quanto é 12*8"))
+        self.assertIn("3+4 = 7", eng.route_tools("3+4"))
+        self.assertEqual(eng.route_tools("oi mano beleza"), "")
+        self.assertEqual(eng.route_tools("/search flamengo"), "")
+
+    # --- deadline global, teto 900, memoria no prompt ---
+    def test_generate_chat_deadline_global(self):
+        import ai_engine
+        import time
+        eng = ai_engine.AIEngine()
+        eng._keyed_chat = lambda sys, user: None
+
+        def slow_g4f(model, sys, user, timeout_s=40):
+            time.sleep(5)
+            return None
+
+        eng._g4f_call = slow_g4f
+        seen = {}
+
+        def fake_poll(sys, user, timeout=60):
+            seen["timeout"] = timeout
+            return None
+
+        eng._complete_pollinations = fake_poll
+        eng.web_search = lambda q, max_results=2, timeout=8: ""
+        out = eng.generate_chat("oi mano")
+        self.assertEqual(out, "fala aí, manda de novo que eu tô afim de conversar 🔥")
+        self.assertLessEqual(seen["timeout"], 45)
+        self.assertGreaterEqual(seen["timeout"], 30)
+
+    def test_generate_chat_pula_pollinations_sem_tempo(self):
+        import ai_engine
+        import time
+        eng = ai_engine.AIEngine()
+        eng.CHAT_DEADLINE_S = 6
+        eng._keyed_chat = lambda sys, user: None
+        eng._g4f_call = lambda model, sys, user, timeout_s=40: (time.sleep(5), None)[1]
+        eng._complete_pollinations = lambda sys, user, timeout=60: (_ for _ in ()).throw(
+            AssertionError("pollinations nao devia ser chamada sem tempo"))
+        eng.web_search = lambda q, max_results=2, timeout=8: ""
+        out = eng.generate_chat("oi mano")
+        self.assertTrue(out.startswith("fala aí, manda de novo"))
+
+    def test_generate_chat_resposta_longa_corta_em_900(self):
+        import ai_engine
+        self._clear_keys()
+        os.environ["GEMINI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            seen = {}
+
+            def fake_post(url, payload, headers, timeout=40):
+                seen["sys"] = payload["contents"][0]["parts"][0]["text"]
+                return {"candidates": [{"content": {"parts": [{"text": "y" * 1200}]}}]}
+
+            eng._post_json = fake_post
+            out = eng.generate_chat("oi")
+            self.assertLessEqual(len(out), 910)
+            self.assertGreater(len(out), 800)
+            self.assertIn("900 caracteres", seen["sys"])
+        finally:
+            self._clear_keys()
+
+    def test_generate_chat_injeta_memoria(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        captured = {}
+
+        def fake_g4f(model, sys, user, timeout_s=40):
+            captured["user"] = user
+            return "beleza mano"
+
+        eng._keyed_chat = lambda sys, user: None
+        eng._g4f_call = fake_g4f
+        eng._complete_pollinations = lambda sys, user, timeout=60: None
+        eng.generate_chat("oi", memory="Lembra dessa pessoa: o nome dele é Zé.")
+        self.assertIn("o nome dele é Zé", captured["user"])
+
+    def test_image_url_formato(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        url = eng.image_url("um gato na praia")
+        self.assertTrue(url.startswith("https://image.pollinations.ai/prompt/um%20gato%20na%20praia"))
+        self.assertIn("model=flux", url)
+        self.assertEqual(eng.image_url(""), "")
+        self.assertEqual(eng.image_url("   "), "")
+
+    # --- telegram_bot: historico 10, memoria, /esquecer, /imagem, midia ---
+    def _load_tg(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import telegram_bot
+        import ai_engine as aie
+        telegram_bot.ai = aie.AIEngine()  # reseta FakeAI de outro teste
+        return telegram_bot
+
+    def _msg(self, chat_id, text, chat_type="private"):
+        return {"message_id": 1, "chat": {"id": chat_id, "type": chat_type},
+                "from": {"first_name": "Zé"}, "text": text}
+
+    def test_handle_message_passa_10_de_historico(self):
+        tb = self._load_tg()
+        chat_id = 424242
+        tb.history[chat_id] = [(f"u{i}", f"msg{i}") for i in range(14)]
+        tb.memory.pop(chat_id, None)
+        captured = {}
+
+        class FakeAI:
+            def generate_chat(self, text, history=(), memory=""):
+                captured["history"] = history
+                return "beleza mano"
+
+        tb.ai = FakeAI()
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        sent = []
+        tb.send = lambda cid, text, reply_to=None: sent.append(text)
+        tb.handle_message(self._msg(chat_id, "oi"))
+        self.assertEqual(len(captured["history"]), 10)
+        self.assertEqual(captured["history"][0][1], "msg4")
+        self.assertEqual(captured["history"][-1][1], "msg13")
+
+    def test_learn_facts_e_memory_line(self):
+        tb = self._load_tg()
+        chat_id = 515151
+        tb.memory.pop(chat_id, None)
+        tb.learn_facts(chat_id, "oi, meu nome é Zé e eu moro em Recife, gosto de futebol")
+        line = tb.memory_line(chat_id)
+        self.assertIn("Zé", line)
+        self.assertIn("Recife", line)
+        self.assertIn("futebol", line)
+        self.assertEqual(tb.memory_line(999999), "")
+
+    def test_esquecer_limpa_memoria_e_historico(self):
+        tb = self._load_tg()
+        chat_id = 616161
+        tb.memory[chat_id] = {"nome": "Zé"}
+        tb.history[chat_id] = [("Zé", "oi")]
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        sent = []
+        tb.send = lambda cid, text, reply_to=None: sent.append(text)
+        tb.handle_message(self._msg(chat_id, "/esquecer"))
+        self.assertNotIn(chat_id, tb.memory)
+        self.assertNotIn(chat_id, tb.history)
+        self.assertTrue(any("esqueci" in s for s in sent))
+
+    def test_media_context_apaga_temporarios(self):
+        tb = self._load_tg()
+        made = []
+
+        def fake_download(file_id):
+            fd, path = tempfile.mkstemp(prefix="tgtest_", suffix=".mp4")
+            os.write(fd, b"x")
+            os.close(fd)
+            made.append(path)
+            return path
+
+        def fake_frame(video_path):
+            fd, path = tempfile.mkstemp(prefix="tgtest_", suffix=".frame.jpg")
+            os.write(fd, b"x")
+            os.close(fd)
+            made.append(path)
+            return path
+
+        class FakeAI:
+            def describe_image(self, path):
+                return "um gato na tela"
+
+        tb.download_file = fake_download
+        tb.extract_frame = fake_frame
+        tb.ai = FakeAI()
+        label, ctx = tb.media_context({"animation": {"file_id": "x", "duration": 3}})
+        self.assertIn("GIF", label)
+        self.assertIn("um gato", ctx)
+        for p in made:
+            self.assertFalse(os.path.exists(p), f"temporario nao apagado: {p}")
+
+    def test_imagem_envia_foto_pollinations(self):
+        tb = self._load_tg()
+        calls = []
+        tb.tg = lambda method, payload=None, timeout=35: calls.append((method, payload)) or {"ok": True}
+        tb.send = lambda cid, text, reply_to=None: calls.append(("send", text))
+        tb.handle_message(self._msg(717171, "/imagem um gato na praia"))
+        photos = [p for m, p in calls if m == "sendPhoto"]
+        self.assertEqual(len(photos), 1)
+        self.assertIn("image.pollinations.ai/prompt/um%20gato%20na%20praia", photos[0]["photo"])
+        self.assertIn("model=flux", photos[0]["photo"])
+
+    def test_imagem_sem_prompt_pede_descricao(self):
+        tb = self._load_tg()
+        calls = []
+        tb.tg = lambda method, payload=None, timeout=35: calls.append((method, payload)) or {"ok": True}
+        sent = []
+        tb.send = lambda cid, text, reply_to=None: sent.append(text)
+        tb.handle_message(self._msg(818181, "/imagem"))
+        self.assertFalse(any(m == "sendPhoto" for m, _ in calls))
+        self.assertTrue(any("/imagem" in s for s in sent))
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
