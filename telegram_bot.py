@@ -28,6 +28,7 @@ Env:
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,58 @@ print(f"[ia] provider={ai.provider} — {'IA pronta' if ai.available() else 'SEM
 
 # histórico curto por chat (só na memória desta run)
 history = {}
+
+# memória simples de longo prazo (só na run): poucos fatos por chat
+# (nome, cidade, gostos), extraídos por regex, no máximo 10 por chat.
+# /esquecer apaga tudo do chat. Nada é persistido entre runs.
+memory = {}
+MEMORY_MAX_FACTS = 10
+
+_FACT_RES = (
+    ("nome", re.compile(r"\bmeu nome [eé]\s+([A-Za-zÀ-ÿ]{2,20})", re.I)),
+    ("nome", re.compile(r"\bme chamo\s+([A-Za-zÀ-ÿ]{2,20})", re.I)),
+    ("cidade", re.compile(r"\bmoro em\s+([A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2})", re.I)),
+    ("cidade", re.compile(r"\bsou de\s+([A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2})", re.I)),
+    ("gosta", re.compile(r"\b(?:gosto de|amo|adoro|curto)\s+([^.,;!?]{2,40})", re.I)),
+)
+
+
+def learn_facts(chat_id, text):
+    """Extrai poucos fatos (nome/cidade/gostos) do texto do usuário."""
+    facts = memory.setdefault(chat_id, {})
+    for key, rx in _FACT_RES:
+        m = rx.search(text or "")
+        if not m:
+            continue
+        val = m.group(1).strip().strip(".,!? ")
+        if not val:
+            continue
+        if key == "gosta":
+            lst = facts.setdefault("gosta", [])
+            if val.lower() not in [v.lower() for v in lst] and len(lst) < 3:
+                lst.append(val)
+        elif key not in facts and len(facts) < MEMORY_MAX_FACTS:
+            facts[key] = val
+        elif key in facts:
+            facts[key] = val
+
+
+def memory_line(chat_id):
+    """1-2 linhas com o que o bot lembra da pessoa, p/ injetar no prompt."""
+    facts = memory.get(chat_id) or {}
+    if not facts:
+        return ""
+    parts = []
+    if facts.get("nome"):
+        parts.append(f"o nome dele é {facts['nome']}")
+    if facts.get("cidade"):
+        parts.append(f"mora em {facts['cidade']}")
+    g = facts.get("gosta")
+    if g:
+        parts.append("gosta de " + ", ".join(g if isinstance(g, list) else [g]))
+    if not parts:
+        return ""
+    return "Lembra dessa pessoa: " + "; ".join(parts) + "."
 
 
 def tg(method, payload=None, timeout=35):
@@ -123,45 +176,62 @@ def extract_frame(video_path):
 
 def media_context(msg):
     """Monta o contexto de uma mensagem de midia pro generate_chat.
-    Retorna (rotulo_pro_historico, texto_pro_chat) ou None."""
-    # figurinha: emoji + nome do pack ja dizem quase tudo
-    st = msg.get("sticker")
-    if st:
-        emoji = st.get("emoji") or ""
-        pack = st.get("set_name") or ""
-        ctx = f"a pessoa mandou uma figurinha {emoji} do pack {pack or 'sem nome'}"
-        return (f"[figurinha {emoji}]", ctx)
-    # GIF (animation) ou video: frame ou thumb -> visao
-    for key, nome in (("animation", "GIF"), ("video", "vídeo")):
-        m = msg.get(key)
-        if not m:
-            continue
-        dur = m.get("duration") or 0
-        path = None
-        frame = None
-        fid = m.get("file_id")
-        if fid:
-            path = download_file(fid)
+    Retorna (rotulo_pro_historico, texto_pro_chat) ou None.
+    Apaga os arquivos temporários baixados depois de descrever."""
+    tmp = []
+    try:
+        # figurinha: emoji + nome do pack ja dizem quase tudo
+        st = msg.get("sticker")
+        if st:
+            emoji = st.get("emoji") or ""
+            pack = st.get("set_name") or ""
+            ctx = f"a pessoa mandou uma figurinha {emoji} do pack {pack or 'sem nome'}"
+            return (f"[figurinha {emoji}]", ctx)
+        # GIF (animation) ou video: frame ou thumb -> visao
+        for key, nome in (("animation", "GIF"), ("video", "vídeo")):
+            m = msg.get(key)
+            if not m:
+                continue
+            dur = m.get("duration") or 0
+            path = None
+            frame = None
+            fid = m.get("file_id")
+            if fid:
+                path = download_file(fid)
+                if path:
+                    tmp.append(path)
+                    frame = extract_frame(path)
+                    if frame and frame != path:
+                        tmp.append(frame)
+            if not frame and msg.get("thumb"):
+                frame = download_file(msg["thumb"].get("file_id"))
+                if frame:
+                    tmp.append(frame)
+            desc = ai.describe_image(frame) if frame else None
+            if desc:
+                ctx = f"a pessoa mandou um {nome} de {dur}s: {desc}"
+            else:
+                ctx = f"a pessoa mandou um {nome} de {dur}s e eu não consegui ver o conteúdo, reage no escuro pedindo pra ver"
+            return (f"[{nome} {dur}s]", ctx)
+        # foto: maior tamanho -> visao
+        photos = msg.get("photo")
+        if photos:
+            biggest = photos[-1]
+            path = download_file(biggest.get("file_id"))
             if path:
-                frame = extract_frame(path)
-        if not frame and msg.get("thumb"):
-            frame = download_file(msg["thumb"].get("file_id"))
-        desc = ai.describe_image(frame) if frame else None
-        if desc:
-            ctx = f"a pessoa mandou um {nome} de {dur}s: {desc}"
-        else:
-            ctx = f"a pessoa mandou um {nome} de {dur}s e eu não consegui ver o conteúdo, reage no escuro pedindo pra ver"
-        return (f"[{nome} {dur}s]", ctx)
-    # foto: maior tamanho -> visao
-    photos = msg.get("photo")
-    if photos:
-        biggest = photos[-1]
-        path = download_file(biggest.get("file_id"))
-        desc = ai.describe_image(path) if path else None
-        if desc:
-            return ("[foto]", f"a pessoa mandou uma foto: {desc}")
-        return ("[foto]", "a pessoa mandou uma foto e eu não consegui ver o conteúdo, reage pedindo pra ver")
-    return None
+                tmp.append(path)
+            desc = ai.describe_image(path) if path else None
+            if desc:
+                return ("[foto]", f"a pessoa mandou uma foto: {desc}")
+            return ("[foto]", "a pessoa mandou uma foto e eu não consegui ver o conteúdo, reage pedindo pra ver")
+        return None
+    finally:
+        for p in tmp:
+            try:
+                if p and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
 
 
 def _trim_history(hist, keep=20):
@@ -197,8 +267,35 @@ def handle_message(msg):
         return
     if text.lower().startswith("/help"):
         send(chat_id,
-             "sou o Caio, IA sem censura. é só mandar mensagem que eu respondo. /search <pergunta> busca na web. em grupo me marca com @minhasafadezasbot",
+             "sou o Caio, IA sem censura. é só mandar mensagem que eu respondo. "
+             "/search <pergunta> busca na web, /imagem <descrição> gera uma foto, "
+             "/esquecer apaga o que eu lembro de você. também sei clima, cotação do dólar e hora certa. "
+             "em grupo me marca com @minhasafadezasbot",
              reply_to=msg.get("message_id"))
+        return
+    if text.lower() in ("/esquecer", "/esquecer@minhasafadezasbot"):
+        memory.pop(chat_id, None)
+        history.pop(chat_id, None)
+        send(chat_id, "pronto, esqueci tudo que sabia de você 🤝 manda de novo que a gente começa do zero",
+             reply_to=msg.get("message_id"))
+        return
+    if text.lower().startswith(("/imagem", "/imagem@minhasafadezasbot")):
+        prompt = re.sub(r"^/imagem(@minhasafadezasbot)?\s*", "", text, flags=re.I).strip()
+        if not prompt:
+            send(chat_id, "manda /imagem + o que tu quer ver, tipo: /imagem um gato na praia ao pôr do sol",
+                 reply_to=msg.get("message_id"))
+            return
+        url = ai.image_url(prompt)
+        if not url:
+            send(chat_id, "não consegui gerar essa imagem, tenta de novo aí",
+                 reply_to=msg.get("message_id"))
+            return
+        tg("sendChatAction", {"chat_id": chat_id, "action": "upload_photo"})
+        r = tg("sendPhoto", {"chat_id": chat_id, "photo": url,
+                              "caption": prompt[:200]}, timeout=60)
+        if not r.get("ok"):
+            send(chat_id, "a imagem não saiu dessa vez, tenta de novo aí",
+                 reply_to=msg.get("message_id"))
         return
 
     # midia sem texto: figurinha, GIF, video, foto
@@ -212,9 +309,13 @@ def handle_message(msg):
         label = None
 
     hist = history.setdefault(chat_id, [])
+    if not media:
+        learn_facts(chat_id, text)
+    tg("sendChatAction", {"chat_id": chat_id, "action": "typing"})
     reply = ""
     try:
-        reply = ai.generate_chat(text, history=tuple(hist[-6:]))
+        reply = ai.generate_chat(text, history=tuple(hist[-10:]),
+                                 memory=memory_line(chat_id))
     except Exception as e:
         print("  [ia erro]", e)
     if not reply:
