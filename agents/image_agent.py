@@ -2,13 +2,12 @@
 # -*- coding: utf-8 -*-
 """agents/image_agent.py — Agente de Imagem.
 
-Gera a imagem do post e o nude do Caio com image_gen.py (Pollinations.ai,
-grátis, sem key, sem baixar modelo — GPT-2 é modelo de texto e não gera
-imagem). Respeita o config image_gen: prob, nude_prob e max_per_day.
-NUNCA quebra o tick: se a geração falhar (limite do tier grátis, 503,
-filtro do serviço), devolve None e o safe_post cai pro Pillow (_gen_img)
-que já existe. O post com nude vai com label de conteúdo adulto
-(ver tick.py safe_post + bluesky_agent.create_post(labels=[...])).
+Gera a imagem do post com image_gen.py (Pollinations.ai, grátis, sem key,
+sem baixar modelo). Respeita o config image_gen: prob, nude_prob e
+max_per_day. Com a persona NORMAL, nude_prob é 0.0 e o safe_post usa
+generate_post_image (nunca nude). NUNCA quebra o tick: se a geração
+falhar (limite do tier grátis, 503, filtro do serviço), devolve None e
+o safe_post cai pro Pillow (_gen_img) que já existe.
 """
 import os
 import random
@@ -19,7 +18,7 @@ from agents.base import Agent
 
 
 class ImageAgent(Agent):
-    """Gera imagens (e nudes) dos posts via Pollinations, com fallback Pillow."""
+    """Gera imagens dos posts via Pollinations, com fallback Pillow."""
 
     def __init__(self, client=None, ai=None, cfg=None, state=None):
         super().__init__("image", client=client, ai=ai, cfg=cfg, state=state)
@@ -55,13 +54,20 @@ class ImageAgent(Agent):
             return None
         if self.state.get("image_generated_this_tick"):
             return None
-        if not force and random.random() >= float(cfg.get("prob", 0.3) or 0.3):
+        _prob = cfg.get("prob", 0.3)
+        _prob = 0.3 if _prob is None else float(_prob)
+        if not force and random.random() >= _prob:
+            self.log("sorteio de prob não caiu neste post")
             return None
-        if self._count_today() >= int(cfg.get("max_per_day", 5) or 5):
+        _max = cfg.get("max_per_day", 5)
+        _max = 5 if _max is None else int(_max)
+        if self._count_today() >= _max:
             self.log("limite de imagens do dia atingido")
             return None
         if nude is None:
-            nude = random.random() < float(cfg.get("nude_prob", 0.3) or 0.3)
+            _np = cfg.get("nude_prob", 0.3)
+            _np = 0.3 if _np is None else float(_np)
+            nude = random.random() < _np
         if not text:
             if self.ai is not None:
                 gen = getattr(self.ai, "generate_post", None)
@@ -115,7 +121,7 @@ class ImageAgent(Agent):
         return self.generate_image(text=text, nude=False, force=force)
 
     def generate_nude(self, text=None, force=False):
-        """Nude do Caio (persona adulta 18+)."""
+        """Legado: desligado — nude_prob 0.0 no config. Mantido só p/ compatibilidade."""
         return self.generate_image(text=text, nude=True, force=force)
 
     def execute(self, text=None, force=False):
