@@ -9,7 +9,7 @@ A cada 15 min (cron) ele age como o dono real do perfil:
   - edita bio e troca avatar sozinho
 
 ANTI-BAN / HUMANIZAÇÃO (o objetivo é NUNCA parecer robô):
-  - estado persistente em state.json (repo): contadores diários/horários,
+  - estado persistente em state.json (repo; com BSKY_LOCAL_STATE=1, só local): contadores diários/horários,
     dedupe global de URIs, autores já interagidos, histórico de textos
   - janela noturna: 23:30–07:30 sem engajamento/posts extras/trending
   - probabilidade de "presença" por tick (dia ~90%, noite ~40%)
@@ -103,6 +103,11 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 GH_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 STATE_PATH = os.path.join(BASE, "state.json")
 
+# BSKY_LOCAL_STATE=1: modo local (VM/servidor próprio). O estado vive SÓ no
+# state.json local: nada de GET/PUT no GitHub e nenhuma issue de alerta.
+# Flag desligada = comportamento atual (sincroniza state.json no repo).
+LOCAL_STATE = os.environ.get("BSKY_LOCAL_STATE", "") == "1"
+
 # Exit code final: 0 ok/ausente, 2 rate-limit/estado indisponível, 1 erro real
 FINAL_EXIT = 0
 
@@ -155,11 +160,13 @@ _STATE_DEFAULTS = {
 
 
 def load_state():
-    """Carrega estado do repo; fallback para cache local; aborta se nada disponível."""
+    """Carrega estado do repo; fallback para cache local; aborta se nada disponível.
+    Com BSKY_LOCAL_STATE=1: nunca toca no repo — usa só o cache local e,
+    se não houver nenhum (primeira execução), começa do zero."""
     st = dict(_STATE_DEFAULTS)
     merged = False
-    # 1) tentar repo (fonte da verdade)
-    if REPO and GH_TOKEN:
+    # 1) tentar repo (fonte da verdade) — pulado no modo local
+    if not LOCAL_STATE and REPO and GH_TOKEN:
         code, resp = gh_api("GET", f"/repos/{REPO}/contents/state.json")
         if code == 200:
             try:
@@ -195,6 +202,10 @@ def load_state():
             print("[state] falha ao ler cache local:", e)
     # 3) sem estado nenhum e sem repo -> não agir (evita corromper o estado real)
     if not merged:
+        if LOCAL_STATE:
+            # modo local, primeira execução: sem cache ainda — começa do zero
+            print("[state] modo local sem cache — começando com estado novo")
+            return st
         print("[state] sem estado (repo e cache indisponíveis) — abortando tick")
         global FINAL_EXIT
         FINAL_EXIT = 2
@@ -380,14 +391,18 @@ def record_action():
 
 
 def save_state():
-    """Persiste estado: cache local SEMPRE; repo com retry + merge em 409."""
-    if not (REPO and GH_TOKEN):
-        return
+    """Persiste estado: cache local SEMPRE; repo com retry + merge em 409.
+    Com BSKY_LOCAL_STATE=1: só o cache local (sem rede, sem issue de alerta)."""
     try:
         with open(STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False)
     except Exception as e:
         print("[state] erro ao gravar cache local:", e)
+    if LOCAL_STATE:
+        print("[state] salvo localmente (BSKY_LOCAL_STATE=1)")
+        return
+    if not (REPO and GH_TOKEN):
+        return
     try:
         content = base64.b64encode(json.dumps(state, ensure_ascii=False).encode()).decode()
     except Exception as e:
@@ -428,7 +443,10 @@ def save_state():
 
 
 # alerta de falha via GitHub Issue (1 por dia, best-effort; não afeta o fluxo)
+# No modo local (BSKY_LOCAL_STATE=1) nunca abre issue: sem repo, sem token.
 def open_alert_issue(title, body):
+    if LOCAL_STATE:
+        return False
     if not (REPO and GH_TOKEN):
         return False
     if state.get("alert_issue_date") == today():
