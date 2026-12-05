@@ -29,7 +29,7 @@ class EngagementAgent(Agent):
     def should_like(self, post=None):
         """True se ainda cabe um like dentro dos limites do config."""
         lim = self.limits()
-        if self._count("likes_today") >= int(lim.get("max_likes_per_day", 300)):
+        if self._count("likes") >= int(lim.get("max_likes_per_day", 300)):
             return {"action": "skip", "reason": "limite de likes do dia atingido"}
         if self._count("likes_hour") >= int(lim.get("max_likes_per_hour", 60)):
             return {"action": "skip", "reason": "limite de likes da hora atingido"}
@@ -38,16 +38,14 @@ class EngagementAgent(Agent):
     def should_reply(self, post=None):
         """True se ainda cabe uma resposta dentro dos limites do config."""
         lim = self.limits()
-        if self._count("replies_today") >= int(lim.get("max_replies_per_day", 100)):
+        if self._count("replies") >= int(lim.get("max_replies_per_day", 100)):
             return {"action": "skip", "reason": "limite de replies do dia atingido"}
-        if self._count("replies_hour") >= int(lim.get("max_replies_per_hour", 25)):
-            return {"action": "skip", "reason": "limite de replies da hora atingido"}
         return {"action": "reply", "reason": "dentro dos limites anti-spam"}
 
     def should_follow(self, author_did=None):
         """True se ainda cabe um follow dentro dos limites do config."""
         lim = self.limits()
-        if self._count("follows_today") >= int(lim.get("max_follows_per_day", 15)):
+        if self._count("follows") >= int(lim.get("max_follows_per_day", 15)):
             return {"action": "skip", "reason": "limite de follows do dia atingido"}
         if author_did and author_did in (self.state.get("authors_today") or []):
             return {"action": "skip", "reason": "autor já interagido hoje"}
@@ -67,12 +65,12 @@ class EngagementAgent(Agent):
             hostile = any(m in t for m in (
                 "lixo", "otário", "otario", "idiota", "burro", "ridículo",
                 "nojento", "escroto", "babaca", "imbecil", "fdp", "vsf",
-                "vai se foder", "cala a boca", "ninguém liga", "cringe",
+                "vai se foder", "cala a boca", "ninguém liga",
             ))
         if not hostile:
             return {"action": "skip", "reason": "não é ataque"}
         cfg = self.cfg.get("comeback", {}) or {}
-        if self._count("comebacks_today") >= int(cfg.get("max_per_day", 20)):
+        if self._count("comebacks") >= int(cfg.get("max_per_day", 20)):
             return {"action": "skip", "reason": "limite de comebacks do dia atingido"}
         text = ""
         if self.ai is not None and hasattr(self.ai, "generate_comeback"):
