@@ -123,6 +123,21 @@ class TestAIEngine(unittest.TestCase):
         self.assertFalse(eng._validate(" #musica #brasileira", 100))
         self.assertFalse(eng._validate("#a #b #c", 100))
 
+    def test_hostil_exige_ataque_direto(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        self.assertTrue(eng._is_hostile("seu lixo, ninguém liga pra você"))
+        self.assertFalse(eng._is_hostile("que dia merda, tô cansado"))
+        self.assertFalse(eng._is_hostile("filme chato demais slk"))
+        self.assertFalse(eng._is_hostile("se mata"))
+
+    def test_autoagressao_nunca_e_hostil(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        self.assertTrue(eng._is_self_harm("quero me matar"))
+        self.assertTrue(eng._is_self_harm("se mata"))
+        self.assertFalse(eng._is_self_harm("seu lixo"))
+
 
 class TestBlueskyAgent(unittest.TestCase):
     def setUp(self):
