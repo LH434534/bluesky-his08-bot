@@ -636,6 +636,70 @@ class TestTimeContext(unittest.TestCase):
         self.assertIn("def _sp_now", src)
 
 
+class TestWatchdog(unittest.TestCase):
+    """A lógica de decisão do watchdog: disparar / pular / alertar."""
+
+    def _run(self, minutes_ago, status="completed", conclusion="success", run_id=1):
+        now = datetime.now(timezone.utc)
+        return {"id": run_id, "status": status, "conclusion": conclusion,
+                "created_at": now - timedelta(minutes=minutes_ago)}
+
+    def test_dispara_quando_sem_sucesso_recente(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        runs = [self._run(45, conclusion="success")]
+        self.assertEqual(watchdog.decide(runs, now, 30)[0], "dispatch")
+
+    def test_pula_quando_sucesso_recente(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        runs = [self._run(10, conclusion="success")]
+        self.assertEqual(watchdog.decide(runs, now, 30)[0], "skip")
+
+    def test_pula_quando_run_em_andamento(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        runs = [self._run(2, status="in_progress", conclusion=None),
+                self._run(90, conclusion="success")]
+        self.assertEqual(watchdog.decide(runs, now, 30)[0], "skip")
+
+    def test_pula_quando_run_na_fila(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        runs = [self._run(1, status="queued", conclusion=None)]
+        self.assertEqual(watchdog.decide(runs, now, 30)[0], "skip")
+
+    def test_alerta_em_3_falhas_seguidas_sem_disparar(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        runs = [self._run(10, conclusion="failure", run_id=3),
+                self._run(25, conclusion="failure", run_id=2),
+                self._run(40, conclusion="failure", run_id=1),
+                self._run(55, conclusion="success", run_id=0)]
+        self.assertEqual(watchdog.decide(runs, now, 30)[0], "alert")
+
+    def test_dispara_apos_2_falhas_mas_nao_3(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        runs = [self._run(10, conclusion="failure", run_id=2),
+                self._run(25, conclusion="failure", run_id=1),
+                self._run(55, conclusion="success", run_id=0)]
+        self.assertEqual(watchdog.decide(runs, now, 30)[0], "dispatch")
+
+    def test_dispara_quando_nunca_rodou(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        self.assertEqual(watchdog.decide([], now, 30)[0], "dispatch")
+
+    def test_telegram_limiar_proprio(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        # sucesso há 90 min: dentro do limiar de 120 min do Telegram -> pula
+        self.assertEqual(watchdog.decide([self._run(90)], now, 120)[0], "skip")
+        # sucesso há 150 min: fora do limiar -> dispara
+        self.assertEqual(watchdog.decide([self._run(150)], now, 120)[0], "dispatch")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
