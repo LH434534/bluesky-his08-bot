@@ -104,6 +104,15 @@ class SelfHealingAgent(Agent):
     def _revalidate_login(self, diagnoses, fixes):
         if not getattr(self.client, "auth_error", False):
             return
+        _last = self.state.get("last_login_retry") or 0
+        try:
+            _last = float(_last)
+        except (TypeError, ValueError):
+            _last = 0
+        if time.time() - _last < 3600:
+            diagnoses.append("login falhando, última tentativa há menos de 1h — aguardando")
+            return
+        self.state["last_login_retry"] = time.time()
         diagnoses.append("login falhando (auth_error do client)")
         login = getattr(self.client, "login", None)
         if not callable(login):
@@ -128,8 +137,7 @@ class SelfHealingAgent(Agent):
         diagnoses.append(f"state congelado ({', '.join(stale)} com mais de 6h)")
         now_iso = datetime.now(timezone.utc).isoformat()
         self.state["last_heartbeat"] = now_iso
-        self.state["self_healing_resave"] = True
-        fixes.append("heartbeat atualizado em memória + marcado para re-salvar no fim do tick")
+        fixes.append("heartbeat atualizado em memória (save_state roda via atexit no fim do tick)")
         self.log("state congelado: heartbeat atualizado, re-save marcado")
 
     def _fix_bio(self, diagnoses, fixes):
@@ -161,21 +169,26 @@ class SelfHealingAgent(Agent):
             diagnoses.append(f"atualização da bio falhou: {e}")
 
     def _check_known_error_sigs(self, diagnoses, fixes):
+        # Só diagnostica: o passo anterior registrava "correções" sem corrigir
+        # nada, e os mesmos erros voltavam todo tick. Erro conhecido é
+        # diagnosticado uma vez e podado; desconhecido fica p/ revisão humana.
         metrics = self.state.get("metrics") or {}
         errors = metrics.get("errors") or []
         if not isinstance(errors, list):
             return
         now = time.time()
-        for err in errors[-10:]:
+        kept = []
+        for err in errors:
             sig = str((err or {}).get("sig") or "")
             ts = float((err or {}).get("ts") or 0)
             if not sig or now - ts > 24 * 3600:
                 continue
             if sig in KNOWN_ERROR_SIGS or any(k in sig for k in ("voice", "tts", "image", "img")):
-                diagnoses.append(f"erro recente conhecido: {sig}")
-                fixes.append(f"erro {sig} liberado para nova tentativa (fallback já existe)")
+                diagnoses.append(f"erro recente conhecido: {sig} (só diagnóstico; fallback já existe)")
             else:
                 diagnoses.append(f"erro desconhecido: {sig}")
+                kept.append(err)
+        metrics["errors"] = kept
 
     def execute(self):
         diagnoses = []
