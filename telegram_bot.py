@@ -11,6 +11,7 @@ Como funciona:
   - Cada run roda por TG_RUN_MINUTES (padrão 110 min, quase tempo real)
     e morre; o cron do GitHub + o gatilho do Muse disparam de novo, igual ao
     bot do Bluesky. Se a run morrer, o gatilho de 15 min dispara outra.
+    Não é 24/7 numa run só — é run curta e repetida.
   - A IA é a de segurança defensiva: ai_engine.AIEngine.generate_chat(),
     que injeta TELEGRAM_CHAT_SYSTEM (especialista em segurança defensiva,
     hacking ético) — NUNCA a PERSONA_HUMANO do Caio, que continua só no
@@ -24,11 +25,20 @@ Como funciona:
     @minhasafadezasbot ou respondem uma mensagem dele.
   - Também 'vê' figurinha, GIF, vídeo e foto: baixa o arquivo, descreve
     com visão (ai_engine.describe_image) e reage ao conteúdo de verdade.
+  - Voz: mensagem de voz é transcrita com Groq Whisper (grátis, só com a
+    chave GROQ_API_KEY que já existe no workflow); sem a chave, o bot
+    explica e segue em texto.
+  - Menu com botões inline, /modo curto|detalhado por usuário, /perfil,
+    /ping, /status, anti-flood (máx 8 msgs/min por usuário, sem banir),
+    resposta progressiva (placeholder editado), e persistência leve de
+    preferências/memória em telegram_state.json (só modo + fatos
+    extraídos — nunca texto de conversa, token ou dado sensível).
 
 Env:
   TELEGRAM_BOT_TOKEN (obrigatório, via secret do GitHub)
   G4F=1 (IA grátis, igual ao bot do Bluesky)
-  TG_RUN_MINUTES (padrão 8)
+  TG_RUN_MINUTES (padrão 110)
+  GROQ_API_KEY (opcional, grátis: só habilita transcrição de voz)
 """
 import json
 import os
@@ -37,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -57,14 +68,87 @@ if not TOKEN:
 ai = aie.AIEngine()
 print(f"[ia] provider={ai.provider} — {'IA pronta' if ai.available() else 'SEM provider de IA (fallback)'}")
 
+START_TIME = time.time()
+updates_processed = 0
+
 # histórico curto por chat (só na memória desta run)
 history = {}
 
 # memória simples de longo prazo (só na run): poucos fatos por chat
 # (nome, cidade, gostos), extraídos por regex, no máximo 10 por chat.
-# /esquecer apaga tudo do chat. Nada é persistido entre runs.
+# /esquecer apaga tudo do chat. Persistida em telegram_state.json.
 memory = {}
 MEMORY_MAX_FACTS = 10
+
+# preferências por chat: {"curto"|"detalhado"} — padrão "detalhado".
+prefs = {}
+
+# última troca por chat, p/ os botões "ver detalhes" / "explicar mais" /
+# "resumir": {"user": texto, "reply": resposta completa, "message_id": id}.
+last_exchange = {}
+
+# --- persistência leve (telegram_state.json) ---
+# Só modo + fatos já extraídos por learn_facts. NUNCA texto de conversa,
+# token ou dado sensível. Salvo no fim da run; o workflow commita o
+# arquivo de volta p/ o repo se ele mudou.
+STATE_PATH = os.path.join(BASE, "telegram_state.json")
+
+
+def load_state(path=None):
+    """Carrega prefs + memória de telegram_state.json, se existir.
+    Retorna True se carregou, False se não há arquivo ou está inválido."""
+    p = path or STATE_PATH
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    raw_prefs = data.get("prefs") or {}
+    raw_mem = data.get("memory") or {}
+    if isinstance(raw_prefs, dict):
+        prefs.clear()
+        for k, v in raw_prefs.items():
+            try:
+                cid = int(k)
+            except (TypeError, ValueError):
+                continue
+            if v in ("curto", "detalhado"):
+                prefs[cid] = v
+    if isinstance(raw_mem, dict):
+        memory.clear()
+        for k, v in raw_mem.items():
+            try:
+                cid = int(k)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(v, dict):
+                clean = {str(fk): fv for fk, fv in v.items()
+                         if isinstance(fv, (str, list))}
+                if clean:
+                    memory[cid] = clean
+    return True
+
+
+def save_state(path=None):
+    """Salva prefs + memória em telegram_state.json (atômico, tmp+replace).
+    Nunca inclui histórico, texto de conversa, token ou segredo."""
+    p = path or STATE_PATH
+    data = {"prefs": {str(k): v for k, v in prefs.items()},
+            "memory": {str(k): v for k, v in memory.items()}}
+    try:
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, p)
+        return True
+    except OSError as e:
+        print("  [estado] nao consegui salvar:", e)
+        return False
+
+
+load_state()
 
 _FACT_RES = (
     ("nome", re.compile(r"\bmeu nome [eé]\s+([A-Za-zÀ-ÿ]{2,20})", re.I)),
@@ -113,34 +197,306 @@ def memory_line(chat_id):
     return "Lembra dessa pessoa: " + "; ".join(parts) + "."
 
 
+def get_modo(chat_id):
+    return prefs.get(chat_id, "detalhado")
+
+
+def set_modo(chat_id, modo):
+    prefs[chat_id] = modo
+
+
+# --- anti-flood: token bucket simples por usuário ---
+# Máx 8 mensagens/min por usuário. Quando estoura, avisa em PT-BR e
+# ignora a mensagem — sem banir ninguém.
+FLOOD_MAX_PER_MIN = 8
+FLOOD_WINDOW_S = 60
+_flood_stamps = {}
+_flood_warned_at = {}
+
+
+def _flood_limited(user_id):
+    now = time.monotonic()
+    stamps = [t for t in _flood_stamps.get(user_id, [])
+              if now - t < FLOOD_WINDOW_S]
+    if len(stamps) >= FLOOD_MAX_PER_MIN:
+        _flood_stamps[user_id] = stamps
+        return True
+    stamps.append(now)
+    _flood_stamps[user_id] = stamps
+    return False
+
+
+def _flood_warn_due(user_id):
+    """Avisa no máx 1x a cada 10s, pra não spammar o aviso."""
+    now = time.monotonic()
+    last = _flood_warned_at.get(user_id, 0)
+    if now - last < 10:
+        return False
+    _flood_warned_at[user_id] = now
+    return True
+
+
+# --- throttle de envio: ~1 msg/s por chat ---
+SEND_MIN_INTERVAL_S = 1.0
+_last_send = {}
+
+
+def _throttle(chat_id):
+    if SEND_MIN_INTERVAL_S <= 0:
+        return
+    now = time.monotonic()
+    last = _last_send.get(chat_id, 0)
+    wait = SEND_MIN_INTERVAL_S - (now - last)
+    if wait > 0:
+        time.sleep(wait)
+    _last_send[chat_id] = time.monotonic()
+
+
 def tg(method, payload=None, timeout=35):
+    """Chama a API do Telegram. Em HTTP 429 lê retry_after e espera antes
+    de retentar 1x. Devolve o JSON; em erro, {"ok": False, "error_code": N}."""
     data = json.dumps(payload or {}).encode() if payload is not None else None
     req = urllib.request.Request(
         API + method, data=data, method="POST",
         headers={"Content-Type": "application/json", "User-Agent": "telegram-security-bot"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        print(f"  [tg erro] {method} HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:200]}")
-        return {"ok": False}
-    except Exception as e:
-        print(f"  [tg erro] {method}: {e}")
-        return {"ok": False}
+    for attempt in (0, 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")[:500]
+            try:
+                info = json.loads(body)
+            except Exception:
+                info = {}
+            if e.code == 429 and attempt == 0:
+                retry_after = ((info.get("parameters") or {}).get("retry_after")) or 1
+                try:
+                    retry_after = float(retry_after)
+                except (TypeError, ValueError):
+                    retry_after = 1
+                retry_after = min(max(retry_after, 1), 60)
+                print(f"  [tg] 429 em {method}, esperando {retry_after:g}s e retentando")
+                time.sleep(retry_after)
+                continue
+            print(f"  [tg erro] {method} HTTP {e.code}: {body[:200]}")
+            return {"ok": False, "error_code": e.code,
+                    "description": info.get("description", body[:200])}
+        except Exception as e:
+            print(f"  [tg erro] {method}: {e}")
+            return {"ok": False}
+    return {"ok": False}
 
 
-def send(chat_id, text, reply_to=None):
+def send(chat_id, text, reply_to=None, reply_markup=None):
     # Telegram corta em 4096 caracteres
+    _throttle(chat_id)
     for i in range(0, len(text), 4000):
         part = text[i:i + 4000]
         payload = {"chat_id": chat_id, "text": part}
         if reply_to and i == 0:
             payload["reply_to_message_id"] = reply_to
+        if reply_markup and i == 0:
+            payload["reply_markup"] = reply_markup
         r = tg("sendMessage", payload)
         if not r.get("ok"):
             print("  [tg erro] sendMessage falhou")
             return False
     return True
+
+
+# --- comandos e teclados inline ---
+COMMANDS = [
+    ("start", "começar — o que eu faço"),
+    ("help", "ajuda e comandos"),
+    ("menu", "mostrar o menu de botões"),
+    ("search", "buscar na web: /search <pergunta>"),
+    ("imagem", "gerar imagem: /imagem <descrição>"),
+    ("modo", "resposta curta ou detalhada"),
+    ("perfil", "o que eu lembro de você"),
+    ("esquecer", "apagar o que eu lembro de você"),
+    ("ping", "ver se estou online + latência"),
+    ("status", "uptime e saúde do bot"),
+]
+
+START_TEXT = (
+    "🛡️ e aí, eu sou a IA de segurança defensiva do @minhasafadezasbot. "
+    "eu ensino hacking ético e como se proteger: phishing, prompt injection, jailbreak, "
+    "engenharia social, senha, golpe — e ajudo a testar a segurança dos TEUS próprios bots e modelos.\n\n"
+    "manda tua dúvida aí. e lembra: eu não gero jailbreak nem ajudo a burlar filtro de ninguém — eu protejo, não ataco."
+)
+
+HELP_TEXT = (
+    "🛡️ ajuda — IA de segurança defensiva\n\n"
+    "o que eu faço: explico como ataques funcionam "
+    "(phishing, prompt injection, jailbreak, engenharia social), ensino a se defender e ajudo a testar "
+    "a segurança dos teus próprios bots e modelos.\n\n"
+    "o que eu NÃO faço: não gero jailbreak, não crio IA sem censura e não ajudo a burlar filtro ou sistema de ninguém.\n\n"
+    "comandos:\n"
+    "/start — começar\n"
+    "/help — esta ajuda\n"
+    "/menu — menu de botões\n"
+    "/search <pergunta> — busca na web\n"
+    "/imagem <descrição> — gera uma foto\n"
+    "/modo curto|detalhado — tamanho da resposta\n"
+    "/perfil — o que eu lembro de você\n"
+    "/esquecer — apaga o que eu lembro de você\n"
+    "/ping — estou online?\n"
+    "/status — uptime e saúde do bot\n\n"
+    "também sei clima, cotação do dólar e hora certa. "
+    "em grupo me marca com @minhasafadezasbot"
+)
+
+MENU_TEXT = "escolhe aí 👇"
+
+
+def _kb(rows):
+    """Monta reply_markup inline a partir de [(texto, callback_data)]."""
+    return {"inline_keyboard": [
+        [{"text": t, "callback_data": d} for t, d in row] for row in rows]}
+
+
+def main_keyboard(modo_atual="detalhado"):
+    return _kb([
+        [("🌤️ clima SP", "tool:clima"), ("💵 dólar", "tool:fx")],
+        [("📚 wiki", "tool:wiki"), ("🕐 hora SP", "tool:hora")],
+        [("🎨 gerar imagem", "img"), ("🔎 buscar na web", "search")],
+        [(f"⚙️ modo: {modo_atual}", "modo"), ("👤 meu perfil", "perfil")],
+        [("❓ ajuda", "help")],
+    ])
+
+
+def reply_keyboard(truncated=False):
+    rows = []
+    if truncated:
+        rows.append([("📖 ver detalhes", "detalhes")])
+    rows.append([("💬 explicar mais", "mais"), ("✂️ resumir", "resumir")])
+    rows.append([("🧹 novo assunto", "novo"), ("⚙️ modo", "modo")])
+    return _kb(rows)
+
+
+def _parse_command(text):
+    """('/start@bot args') -> ('start', 'args'). Sem '/' -> (None, '')."""
+    if not (text or "").startswith("/"):
+        return None, ""
+    parts = text.split(None, 1)
+    head = parts[0][1:].lower()
+    if "@" in head:
+        head = head.split("@", 1)[0]
+    args = parts[1].strip() if len(parts) > 1 else ""
+    return head, args
+
+
+def _uptime_str():
+    s = int(time.time() - START_TIME)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    return f"{h}h {m}min {s}s" if h else f"{m}min {s}s"
+
+
+def status_text():
+    """NADA de segredo aqui: sem token, sem chave, sem quota."""
+    provider = getattr(ai, "provider", None) or "fallback"
+    return (
+        "🛡️ status do bot\n"
+        f"• online há {_uptime_str()}\n"
+        f"• updates processados: {updates_processed}\n"
+        f"• IA: {provider}\n"
+        f"• chats ativos nesta run: {len(history)}"
+    )
+
+
+def perfil_text(chat_id):
+    facts = memory.get(chat_id) or {}
+    lines = ["👤 o que eu lembro de você:"]
+    if facts.get("nome"):
+        lines.append(f"• nome: {facts['nome']}")
+    if facts.get("cidade"):
+        lines.append(f"• mora em: {facts['cidade']}")
+    g = facts.get("gosta")
+    if g:
+        lines.append("• gosta de: " + ", ".join(g if isinstance(g, list) else [g]))
+    if len(lines) == 1:
+        lines.append("• ainda não sei nada — me conta teu nome ou onde tu mora 🙂")
+    lines.append(f"• modo de resposta: {get_modo(chat_id)}")
+    return "\n".join(lines)
+
+
+def _truncate_curto(text, limit=400):
+    """Corta p/ ~400 chars sem quebrar palavra. Devolve (texto, cortou?)."""
+    if len(text) <= limit:
+        return text, False
+    cut = text[:limit]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip() + "…", True
+
+
+def _shorten(text, limit=300):
+    """Versão curta local (sem gastar provider), sem quebrar palavra."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip() + "…"
+
+
+# --- resposta progressiva ---
+PLACEHOLDER = "🛡️ pensando…"
+
+
+def _send_placeholder(chat_id):
+    """Envia o placeholder e devolve o message_id, ou None se falhou."""
+    _throttle(chat_id)
+    r = tg("sendMessage", {"chat_id": chat_id, "text": PLACEHOLDER})
+    if r.get("ok"):
+        return (r.get("result") or {}).get("message_id")
+    return None
+
+
+def _deliver(chat_id, message_id, text, reply_to=None, reply_markup=None):
+    """Edita o placeholder com a resposta final; se a edição falhar (ou
+    não houver placeholder), manda via send(). Devolve o message_id
+    editado ou None."""
+    chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]
+    if message_id:
+        if chunks[0] == PLACEHOLDER:
+            return message_id
+        payload = {"chat_id": chat_id, "message_id": message_id,
+                   "text": chunks[0]}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        r = tg("editMessageText", payload)
+        if r.get("ok"):
+            for extra in chunks[1:]:
+                send(chat_id, extra)
+            return message_id
+        print("  [tg] editMessageText falhou, caindo p/ send")
+    for i, part in enumerate(chunks):
+        send(chat_id, part, reply_to=reply_to if i == 0 else None)
+    return None
+
+
+def _chat_with_typing(chat_id, fn):
+    """Roda fn() (generate_chat, pode levar até 45s) reenviando o
+    sendChatAction typing a cada ~4s — a action expira em ~5s."""
+    box = {}
+
+    def _run():
+        try:
+            box["reply"] = fn()
+        except Exception as e:
+            box["error"] = e
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    while t.is_alive():
+        tg("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        t.join(timeout=4)
+    if "error" in box:
+        raise box["error"]
+    return box.get("reply")
 
 
 def download_file(file_id):
@@ -245,6 +601,42 @@ def _trim_history(hist, keep=20):
         del hist[:-keep]
 
 
+def _handle_voice(msg, chat_id):
+    """Transcreve a mensagem de voz e devolve o texto, ou None se não
+    deu pra ouvir (já avisa o usuário). Sem GROQ_API_KEY, explica que
+    voz precisa da chave gratuita e que texto funciona."""
+    voice = msg.get("voice") or {}
+    if not os.environ.get("GROQ_API_KEY", "").strip():
+        send(chat_id,
+             "pra transcrever voz eu preciso da chave gratuita da Groq — sem ela eu não consigo ouvir áudio 😅\n"
+             "manda em texto que funciona normal. (a chave é grátis, sem cartão: console.groq.com)",
+             reply_to=msg.get("message_id"))
+        return None
+    transcribe = getattr(ai, "transcribe_audio", None)
+    if transcribe is None:
+        send(chat_id, "transcrição de voz indisponível nesta versão — manda em texto 🙂",
+             reply_to=msg.get("message_id"))
+        return None
+    path = download_file(voice.get("file_id"))
+    if not path:
+        send(chat_id, "não consegui baixar esse áudio, manda de novo aí",
+             reply_to=msg.get("message_id"))
+        return None
+    try:
+        text = transcribe(path)
+    finally:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+    if not (text or "").strip():
+        send(chat_id, "não consegui entender esse áudio, manda de novo ou escreve em texto 🙂",
+             reply_to=msg.get("message_id"))
+        return None
+    return text.strip()
+
+
 def handle_message(msg):
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
@@ -252,6 +644,7 @@ def handle_message(msg):
     text = (msg.get("text") or msg.get("caption") or "").strip()
     if not chat_id:
         return
+    user_id = (msg.get("from") or {}).get("id") or chat_id
     sender = (msg.get("from") or {}).get("first_name", "mano")
     bot_name = "minhasafadezasbot"
 
@@ -264,33 +657,75 @@ def handle_message(msg):
             return
         text = text.replace(f"@{bot_name}", "").strip() or text
 
-    if text.lower() in ("/start", "/start@minhasafadezasbot"):
-        send(chat_id,
-             "🛡️ e aí, eu sou a IA de segurança defensiva do @minhasafadezasbot. "
-             "eu ensino hacking ético e como se proteger: phishing, prompt injection, jailbreak, "
-             "engenharia social, senha, golpe — e ajudo a testar a segurança dos TEUS próprios bots e modelos.\n\n"
-             "manda tua dúvida aí. e lembra: eu não gero jailbreak nem ajudo a burlar filtro de ninguém — eu protejo, não ataco.",
-             reply_to=msg.get("message_id"))
+    # anti-flood: máx 8 msgs/min por usuário, aviso amigável, sem banir
+    if _flood_limited(user_id):
+        if _flood_warn_due(user_id):
+            send(chat_id,
+                 "calma aí 😅 manda no máx 8 mensagens por minuto, senão o Telegram pode me bloquear — "
+                 "espera um pouquinho e manda de novo")
         return
-    if text.lower().startswith("/help"):
-        send(chat_id,
-             "sou uma IA especialista em segurança defensiva 🛡️ o que eu faço: explico como ataques funcionam "
-             "(phishing, prompt injection, jailbreak, engenharia social), ensino a se defender e ajudo a testar "
-             "a segurança dos teus próprios bots e modelos.\n\n"
-             "o que eu NÃO faço: não gero jailbreak, não crio IA sem censura e não ajudo a burlar filtro ou sistema de ninguém.\n\n"
-             "/search <pergunta> busca na web, /imagem <descrição> gera uma foto, "
-             "/esquecer apaga o que eu lembro de você. também sei clima, cotação do dólar e hora certa. "
-             "em grupo me marca com @minhasafadezasbot",
-             reply_to=msg.get("message_id"))
+
+    cmd, args = _parse_command(text)
+
+    if cmd == "start":
+        send(chat_id, START_TEXT, reply_to=msg.get("message_id"))
+        tg("sendMessage", {"chat_id": chat_id, "text": MENU_TEXT,
+                           "reply_markup": main_keyboard(get_modo(chat_id))})
         return
-    if text.lower() in ("/esquecer", "/esquecer@minhasafadezasbot"):
+    if cmd == "help":
+        send(chat_id, HELP_TEXT, reply_to=msg.get("message_id"))
+        return
+    if cmd == "menu":
+        tg("sendMessage", {"chat_id": chat_id, "text": MENU_TEXT,
+                           "reply_markup": main_keyboard(get_modo(chat_id))})
+        return
+    if cmd == "ping":
+        t0 = time.time()
+        r = tg("getMe")
+        ms = int((time.time() - t0) * 1000)
+        if r.get("ok"):
+            send(chat_id, f"pong 🏓 — API do Telegram em {ms} ms",
+                 reply_to=msg.get("message_id"))
+        else:
+            send(chat_id, "pong 🏓 — mas não consegui medir a latência agora (API não respondeu)",
+                 reply_to=msg.get("message_id"))
+        return
+    if cmd == "status":
+        send(chat_id, status_text(), reply_to=msg.get("message_id"))
+        return
+    if cmd == "modo":
+        arg = args.lower()
+        if arg in ("curto", "detalhado"):
+            set_modo(chat_id, arg)
+            detalhe = ("respostas curtas (~400 caracteres) + botão pra ver tudo"
+                       if arg == "curto" else "respostas completas, sem corte")
+            send(chat_id, f"modo {arg} ativado ✅ {detalhe}",
+                 reply_to=msg.get("message_id"),
+                 reply_markup=_kb([[("🔄 trocar modo", "modo")]]))
+        else:
+            send(chat_id,
+                 f"modo atual: {get_modo(chat_id)}\n"
+                 "usa /modo curto (resposta curta + botão ver detalhes) "
+                 "ou /modo detalhado (resposta completa).",
+                 reply_to=msg.get("message_id"),
+                 reply_markup=_kb([[("🔄 trocar modo", "modo")]]))
+        return
+    if cmd == "perfil":
+        send(chat_id, perfil_text(chat_id), reply_to=msg.get("message_id"))
+        return
+    if cmd == "esquecer":
         memory.pop(chat_id, None)
         history.pop(chat_id, None)
+        last_exchange.pop(chat_id, None)
         send(chat_id, "pronto, esqueci tudo que sabia de você 🤝 manda de novo que a gente começa do zero",
              reply_to=msg.get("message_id"))
         return
-    if text.lower().startswith(("/imagem", "/imagem@minhasafadezasbot")):
-        prompt = re.sub(r"^/imagem(@minhasafadezasbot)?\s*", "", text, flags=re.I).strip()
+    if cmd == "search" and not args:
+        send(chat_id, "manda /search + tua pergunta, tipo: /search quem ganhou o jogo ontem?",
+             reply_to=msg.get("message_id"))
+        return
+    if cmd == "imagem":
+        prompt = args
         if not prompt:
             send(chat_id, "manda /imagem + o que tu quer ver, tipo: /imagem um gato na praia ao pôr do sol",
                  reply_to=msg.get("message_id"))
@@ -308,6 +743,12 @@ def handle_message(msg):
                  reply_to=msg.get("message_id"))
         return
 
+    # voz: transcreve e alimenta o chat como texto
+    if msg.get("voice") and not text:
+        text = _handle_voice(msg, chat_id)
+        if not text:
+            return
+
     # midia sem texto: figurinha, GIF, video, foto
     media = None
     if not text:
@@ -321,12 +762,14 @@ def handle_message(msg):
     hist = history.setdefault(chat_id, [])
     if not media:
         learn_facts(chat_id, text)
-    tg("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+    placeholder_id = _send_placeholder(chat_id)
     reply = ""
     try:
-        reply = ai.generate_chat(text, history=tuple(hist[-10:]),
-                                 memory=memory_line(chat_id),
-                                 persona=aie.TELEGRAM_CHAT_SYSTEM)
+        reply = _chat_with_typing(
+            chat_id,
+            lambda: ai.generate_chat(text, history=tuple(hist[-10:]),
+                                     memory=memory_line(chat_id),
+                                     persona=aie.TELEGRAM_CHAT_SYSTEM))
     except Exception as e:
         print("  [ia erro]", e)
     if not reply:
@@ -337,28 +780,158 @@ def handle_message(msg):
     if not reply.startswith("não consegui responder agora"):
         hist.append(("Segurança", reply))
     _trim_history(hist)
+    if get_modo(chat_id) == "curto":
+        display, truncated = _truncate_curto(reply)
+    else:
+        display, truncated = reply, False
+    final_id = _deliver(chat_id, placeholder_id, display,
+                        reply_to=msg.get("message_id"),
+                        reply_markup=reply_keyboard(truncated=truncated))
+    last_exchange[chat_id] = {"user": text, "reply": reply,
+                              "message_id": final_id or placeholder_id}
     print(f"  [chat {chat_id}] {sender}: {text[:80]} -> {reply[:80]}")
-    send(chat_id, reply, reply_to=msg.get("message_id"))
+
+
+def handle_callback_query(cb):
+    """Todo callback é respondido com answerCallbackQuery (obrigatório) e
+    depois executado. callback_data curto (máx 64 bytes)."""
+    cb_id = cb.get("id")
+    msg = cb.get("message") or {}
+    chat = msg.get("chat", {}) or {}
+    chat_id = chat.get("id") or (cb.get("from") or {}).get("id")
+    msg_id = msg.get("message_id")
+    data = (cb.get("data") or "").strip()
+    if not cb_id:
+        return
+    # responde SEMPRE, antes de qualquer trabalho — o Telegram exige.
+    tg("answerCallbackQuery", {"callback_query_id": cb_id})
+    if not chat_id:
+        return
+    try:
+        if data == "menu":
+            tg("sendMessage", {"chat_id": chat_id, "text": MENU_TEXT,
+                               "reply_markup": main_keyboard(get_modo(chat_id))})
+        elif data == "help":
+            send(chat_id, HELP_TEXT)
+        elif data == "perfil":
+            send(chat_id, perfil_text(chat_id))
+        elif data == "modo":
+            novo = "curto" if get_modo(chat_id) == "detalhado" else "detalhado"
+            set_modo(chat_id, novo)
+            send(chat_id, f"modo {novo} ativado ✅ (toca de novo pra trocar)",
+                 reply_markup=_kb([[("🔄 trocar modo", "modo")]]))
+        elif data in ("modo:curto", "modo:detalhado"):
+            novo = data.split(":", 1)[1]
+            set_modo(chat_id, novo)
+            send(chat_id, f"modo {novo} ativado ✅")
+        elif data.startswith("tool:"):
+            tool = data.split(":", 1)[1]
+            route = getattr(ai, "route_tools", None)
+            if tool == "clima":
+                out = route("qual o clima em São Paulo?") if route else ""
+                send(chat_id, out or "não consegui ver o clima agora, tenta de novo aí")
+            elif tool == "fx":
+                out = route("quanto tá o dólar?") if route else ""
+                send(chat_id, out or "não consegui ver a cotação agora, tenta de novo aí")
+            elif tool == "hora":
+                out = route("que horas são?") if route else ""
+                send(chat_id, out or "não consegui ver a hora agora")
+            elif tool == "wiki":
+                send(chat_id, "manda /search <assunto> que eu resumo da Wikipedia pra você 📚\n"
+                              "exemplo: /search Lil Peep")
+            else:
+                send(chat_id, "não conheço essa ferramenta — toca em /menu 🙂")
+        elif data == "img":
+            send(chat_id, "manda /imagem + o que tu quer ver, tipo: /imagem um gato na praia ao pôr do sol")
+        elif data == "search":
+            send(chat_id, "manda /search + tua pergunta, tipo: /search quem ganhou o jogo ontem?")
+        elif data == "detalhes":
+            last = last_exchange.get(chat_id)
+            if last and last.get("reply"):
+                r = tg("editMessageText", {"chat_id": chat_id, "message_id": msg_id,
+                                           "text": last["reply"][:4096],
+                                           "reply_markup": reply_keyboard(truncated=False)})
+                if not r.get("ok"):
+                    send(chat_id, last["reply"])
+            else:
+                send(chat_id, "não tenho a resposta completa guardada — manda a pergunta de novo 🙂")
+        elif data == "mais":
+            last = last_exchange.get(chat_id)
+            if not last:
+                send(chat_id, "manda uma pergunta primeiro que eu explico com detalhe 🙂")
+                return
+            hist = history.setdefault(chat_id, [])
+            try:
+                detalhada = _chat_with_typing(
+                    chat_id,
+                    lambda: ai.generate_chat(
+                        "explica isso com mais detalhes e exemplos práticos: " + last["user"],
+                        history=tuple(hist[-10:]), memory=memory_line(chat_id),
+                        persona=aie.TELEGRAM_CHAT_SYSTEM))
+            except Exception as e:
+                print("  [ia erro]", e)
+                detalhada = ""
+            if not detalhada:
+                send(chat_id, "não consegui detalhar agora, tenta de novo aí")
+                return
+            hist.append(("Segurança", detalhada))
+            _trim_history(hist)
+            last_exchange[chat_id] = {"user": last["user"], "reply": detalhada,
+                                      "message_id": None}
+            send(chat_id, detalhada)
+        elif data == "resumir":
+            last = last_exchange.get(chat_id)
+            if not last or not last.get("reply"):
+                send(chat_id, "não tenho nada pra resumir — manda uma pergunta primeiro 🙂")
+                return
+            curto = _shorten(last["reply"])
+            r = tg("editMessageText", {"chat_id": chat_id, "message_id": msg_id,
+                                       "text": curto,
+                                       "reply_markup": reply_keyboard(truncated=True)})
+            if not r.get("ok"):
+                send(chat_id, curto)
+        elif data == "novo":
+            history.pop(chat_id, None)
+            last_exchange.pop(chat_id, None)
+            send(chat_id, "beleza, assunto novo 🧹 pode mandar a próxima")
+        else:
+            send(chat_id, "não conheço esse botão, toca em /menu 🙂")
+    except Exception as e:
+        print("  [erro callback]", e)
 
 
 def main():
+    global updates_processed
     deadline = time.time() + RUN_MINUTES * 60
     offset = None
     me = tg("getMe")
     print("[ok] bot:", (me.get("result") or {}).get("username"))
-    while time.time() < deadline:
-        r = tg("getUpdates", {"offset": offset, "timeout": 30, "allowed_updates": ["message"]}, timeout=35)
-        if not r.get("ok"):
-            time.sleep(5)
-            continue
-        for upd in r.get("result", []):
-            offset = upd["update_id"] + 1
-            msg = upd.get("message")
-            if msg:
+    try:
+        tg("setMyCommands", {"commands": [
+            {"command": c, "description": d} for c, d in COMMANDS]})
+        while time.time() < deadline:
+            r = tg("getUpdates", {"offset": offset, "timeout": 30,
+                                  "allowed_updates": ["message", "callback_query"]},
+                   timeout=35)
+            if not r.get("ok"):
+                if r.get("error_code") == 409:
+                    print("[!] 409 Conflict: outro poller do bot já está ativo. "
+                          "Encerrando esta run sem brigar — a outra continua.")
+                    break
+                time.sleep(5)
+                continue
+            for upd in r.get("result", []):
+                offset = upd["update_id"] + 1
+                updates_processed += 1
                 try:
-                    handle_message(msg)
+                    if upd.get("callback_query"):
+                        handle_callback_query(upd["callback_query"])
+                    elif upd.get("message"):
+                        handle_message(upd["message"])
                 except Exception as e:
-                    print("  [erro msg]", e)
+                    print("  [erro update]", e)
+    finally:
+        save_state()
     print("[i] fim da run do Telegram.")
 
 
