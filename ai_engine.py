@@ -19,6 +19,7 @@ Uso:
   ai.generate_reply(text, history=...) # gera resposta (str) — "" se falhar
 """
 import base64
+from datetime import datetime
 import json
 import os
 import re
@@ -102,9 +103,26 @@ PERSONA_HUMANO = (
 )
 
 
+def now_context():
+    """Horário real de São Paulo, em PT-BR, para a IA nunca errar dia/hora."""
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    except Exception:
+        now = datetime.now()
+    dias = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+    meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
+    h = now.hour
+    periodo = "madrugada" if h < 6 else "manhã" if h < 12 else "tarde" if h < 18 else "noite"
+    return (f"Agora são {now.hour:02d}:{now.minute:02d} de {dias[now.weekday()]}, "
+            f"{now.day} de {meses[now.month - 1]} de {now.year}, {periodo}, em São Paulo. ")
+
+
 def persona_system(base):
-    """Injeta a persona humana em qualquer system prompt."""
-    return PERSONA_HUMANO + " " + base
+    """Injeta a persona humana em qualquer system prompt, com o horário real."""
+    return (PERSONA_HUMANO + " " + now_context() +
+            "Escreva sempre de acordo com esse horário real: nunca diga que é manhã ou tarde se for noite ou madrugada, "
+            "nunca diga o dia da semana errado, nunca diga que acordou cedo de madrugada. " + base)
 
 
 # Padrões estruturais que nunca devem aparecer no texto gerado
