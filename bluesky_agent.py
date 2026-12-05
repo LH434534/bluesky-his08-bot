@@ -31,6 +31,56 @@ VIDEO_API = "https://video.bsky.app/xrpc"
 HANDLE = "@caiobbi.bsky.social"
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
+# Sessão persistente (login por refresh token, sem senha a cada tick):
+# caminho padrão ~/.config/bsky-bot/session.json (0600, dir 0700).
+# Pode ser sobrescrito com BSKY_SESSION_PATH (útil p/ testes e multi-conta).
+# O arquivo guarda SÓ o refreshJwt + handle — nunca a senha.
+SESSION_PATH = os.environ.get(
+    "BSKY_SESSION_PATH",
+    os.path.join(os.path.expanduser("~"), ".config", "bsky-bot", "session.json"),
+)
+
+
+def _load_session(path=None):
+    """Lê o arquivo de sessão; devolve {"handle", "refreshJwt"} ou None."""
+    p = path or SESSION_PATH
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        rt = (data or {}).get("refreshJwt") or ""
+        if not rt:
+            return None
+        return {"handle": (data or {}).get("handle") or "", "refreshJwt": rt}
+    except Exception:
+        return None
+
+
+def _save_session(refresh_jwt, handle, path=None):
+    """Grava SÓ o refresh token (nunca a senha) em arquivo 0600; dir 0700."""
+    p = path or SESSION_PATH
+    d = os.path.dirname(p)
+    if d:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(d, 0o700)
+        except Exception:
+            pass
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"handle": handle or "", "refreshJwt": refresh_jwt}, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+    try:
+        os.chmod(p, 0o600)
+    except Exception:
+        pass
+    return p
+
+
+def has_session():
+    """True se existe arquivo de sessão com refresh token (login sem senha)."""
+    return _load_session() is not None
 DEFAULT_CONFIG = {
     "handle": "caiobbi.bsky.social",          # handle sem @
     "app_password": "",                      # App Password (nunca commit)
@@ -143,20 +193,58 @@ class BskyClient:
         except Exception as e:
             raise RuntimeError(f"erro de rede: {e}")
 
-    def login(self):
-        r = self._req("/com.atproto.server.createSession", {
-            "identifier": self.cfg["handle"],
-            "password": self.cfg["app_password"]
-        }, method="POST")
+    def _apply_session(self, r):
+        """Aplica accessJwt/did/pds de uma resposta createSession/refreshSession."""
         self.jwt = r.get("accessJwt") or ""
-        if not self.jwt:
-            raise RuntimeError("HTTP 401: login sem accessJwt")
+        if self.jwt:
+            self.auth_error = False
         self.did = r.get("did")
         doc = r.get("didDoc") or {}
         for svc in doc.get("service", []) or []:
             if str(svc.get("id", "")).endswith("#atproto_pds"):
                 ep = svc.get("serviceEndpoint", "")
                 self.pds_host = ep.replace("https://", "").replace("http://", "").rstrip("/")
+        return self.did
+
+    def _persist_refresh(self, r):
+        """Salva o refreshJwt da resposta (se houver) no arquivo de sessão 0600."""
+        rt = r.get("refreshJwt") or ""
+        if not rt:
+            return
+        try:
+            _save_session(rt, r.get("handle") or self.cfg.get("handle", ""))
+        except Exception as e:
+            print("[login] aviso: não consegui salvar sessão:", e)
+
+    def login(self, force_password=False):
+        """Login: tenta refreshSession com o refresh token salvo (sem senha);
+        se não houver sessão ou o refresh falhar, faz createSession com
+        BSKY_HANDLE/BSKY_APP_PASSWORD. Salva o refreshJwt (0600) a cada
+        login/refresh bem-sucedido. force_password=True pula o refresh."""
+        if not force_password:
+            sess = _load_session()
+            if sess:
+                self.jwt = sess["refreshJwt"]
+                try:
+                    r = self._req("/com.atproto.server.refreshSession", None, method="POST")
+                except Exception as e:
+                    print("[login] refreshSession falhou, tentando createSession:", e)
+                    self.jwt = None
+                else:
+                    self._apply_session(r)
+                    if self.jwt:
+                        self._persist_refresh(r)
+                        return self.did
+                    print("[login] refreshSession sem accessJwt, tentando createSession")
+                    self.jwt = None
+        r = self._req("/com.atproto.server.createSession", {
+            "identifier": self.cfg["handle"],
+            "password": self.cfg["app_password"]
+        }, method="POST")
+        self._apply_session(r)
+        if not self.jwt:
+            raise RuntimeError("HTTP 401: login sem accessJwt")
+        self._persist_refresh(r)
         return self.did
 
     def create_post(self, text, embed=None, labels=None):
