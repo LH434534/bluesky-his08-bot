@@ -1037,6 +1037,40 @@ class TestSessionRefresh(unittest.TestCase):
         self.assertTrue(created["force"])
 
 
+class TestDaemonGate(unittest.TestCase):
+    """daemon.py não pode exigir a senha quando há sessão salva (login_once)."""
+
+    def test_senha_no_env_ok(self):
+        import daemon
+        with mock.patch.dict(os.environ, {"BSKY_HANDLE": "caiobbi.bsky.social",
+                                          "BSKY_APP_PASSWORD": "x"}, clear=False):
+            self.assertTrue(daemon.has_credentials())
+
+    def test_sessao_salva_dispensa_senha(self):
+        import daemon
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            sess = os.path.join(d, "session.json")
+            with open(sess, "w", encoding="utf-8") as f:
+                json.dump({"handle": "caiobbi.bsky.social", "refreshJwt": "r3fr3sh"}, f)
+            env = {"BSKY_HANDLE": "caiobbi.bsky.social", "BSKY_SESSION_PATH": sess}
+            env.pop("BSKY_APP_PASSWORD", None)
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertTrue(daemon.has_credentials())
+
+    def test_sem_senha_e_sem_sessao_bloqueia(self):
+        import daemon
+        with mock.patch.dict(os.environ, {"BSKY_HANDLE": "caiobbi.bsky.social",
+                                          "BSKY_SESSION_PATH": "/tmp/inexistente-xyz/session.json"},
+                             clear=True):
+            self.assertFalse(daemon.has_credentials())
+
+    def test_sem_handle_bloqueia(self):
+        import daemon
+        with mock.patch.dict(os.environ, {"BSKY_APP_PASSWORD": "x"}, clear=True):
+            self.assertFalse(daemon.has_credentials())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
