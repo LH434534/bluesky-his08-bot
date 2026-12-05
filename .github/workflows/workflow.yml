@@ -3,7 +3,6 @@ name: bluesky-bot
 on:
   schedule:
     - cron: "7,17,27,37,47,57 * * * *"
-      timezone: "America/Sao_Paulo"
   workflow_dispatch:
     inputs:
       force_post:
@@ -46,6 +45,11 @@ on:
 
 permissions:
   contents: write
+  issues: write
+
+concurrency:
+  group: bluesky-bot
+  cancel-in-progress: false
 
 jobs:
   run:
@@ -57,7 +61,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Instalar dependências de IA
-        run: pip install -U g4f pillow edge-tts gtts --quiet || pip install -U pillow --quiet || echo "sem pacote gratuito, segue fallback"
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg || echo "sem ffmpeg, segue sem vídeo"
+          pip install -U g4f pillow edge-tts gtts --quiet || pip install -U pillow --quiet || echo "sem pacote gratuito, segue fallback"
 
       - name: Rodar bot autônomo (anti-ban extremo)
         env:
@@ -72,7 +78,7 @@ jobs:
           BSKY_FORCE_BIO: ${{ github.event.inputs.force_bio }}
           BSKY_FORCE_AVATAR: ${{ github.event.inputs.force_avatar }}
           G4F: "1"
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
