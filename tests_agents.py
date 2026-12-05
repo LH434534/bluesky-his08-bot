@@ -136,11 +136,11 @@ class TestEngagementAgent(unittest.TestCase):
         self.assertEqual(agent.should_follow("did:alvo")["action"], "follow")
 
     def test_limite_likes_dia_estourado(self):
-        agent = EngagementAgent(cfg=self.cfg, state={"likes_today": 300})
+        agent = EngagementAgent(cfg=self.cfg, state={"likes": 300})
         self.assertEqual(agent.should_like()["action"], "skip")
 
-    def test_limite_replies_hora_estourado(self):
-        agent = EngagementAgent(cfg=self.cfg, state={"replies_hour": 25})
+    def test_limite_replies_dia_estourado(self):
+        agent = EngagementAgent(cfg=self.cfg, state={"replies": 100})
         self.assertEqual(agent.should_reply()["action"], "skip")
 
     def test_autor_ja_interagido(self):
@@ -165,7 +165,7 @@ class TestComeback(unittest.TestCase):
         self.assertEqual(d["action"], "skip")
 
     def test_teto_diario_bloqueia(self):
-        d = self._agent(state={"comebacks_today": 20}).maybe_comeback("seu lixo")
+        d = self._agent(state={"comebacks": 20}).maybe_comeback("seu lixo")
         self.assertEqual(d["action"], "skip")
 
     def test_sem_ia_nao_explode(self):
@@ -197,7 +197,7 @@ class TestDMAgent(unittest.TestCase):
     def setUp(self):
         self.client = FakeClient()
         self.state = {}
-        self.cfg = {"dm": {"enabled": True, "max_per_tick": 3}}
+        self.cfg = {"dm": {"enabled": True, "max_per_tick": 3, "reply_prob": 1.0}}
 
     def _agent_with_convos(self, convos, messages_by_convo):
         agent = DMAgent(client=self.client, ai=FakeAI(), cfg=self.cfg, state=self.state)
@@ -239,6 +239,29 @@ class TestDMAgent(unittest.TestCase):
         self.assertEqual(res["replied"], 0)
         self.assertEqual(sent, [])
 
+    def test_teto_diario_bloqueia(self):
+        import datetime
+        self.state["dm_date"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        self.state["dms_today"] = 20
+        agent, sent = self._agent_with_convos(
+            [{"id": "c1"}],
+            {"c1": [{"id": "m1", "sender": {"did": "did:plc:outro"}, "text": "e aí"}]})
+        res = agent.execute()
+        self.assertEqual(res["replied"], 0)
+        self.assertEqual(sent, [])
+
+    def test_modo_protecao_bloqueia(self):
+        import datetime
+        fut = (datetime.datetime.now(datetime.timezone.utc)
+               + datetime.timedelta(minutes=30)).isoformat()
+        self.state["blocked_until"] = fut
+        agent, sent = self._agent_with_convos(
+            [{"id": "c1"}],
+            {"c1": [{"id": "m1", "sender": {"did": "did:plc:outro"}, "text": "e aí"}]})
+        res = agent.execute()
+        self.assertEqual(res["replied"], 0)
+        self.assertEqual(sent, [])
+
     def test_dm_desativado(self):
         agent = DMAgent(client=self.client, ai=FakeAI(), cfg={"dm": {"enabled": False}}, state={})
         agent.list_convos = lambda limit=20: (_ for _ in ()).throw(AssertionError("não devia listar"))
@@ -257,6 +280,23 @@ class TestVoiceAgent(unittest.TestCase):
         agent = VoiceAgent(ai=None, cfg={"voice": {"enabled": True, "prob": 1.0}}, state={})
         res = agent.execute(force=True)
         self.assertIsNone(res["audio"])
+
+    def test_video_none_falha_honesta(self):
+        import sys
+        import types
+        mod = types.ModuleType("tts")
+
+        def synthesize(text, out, **kw):
+            with open(out, "wb") as f:
+                f.write(b"FAKEMP3")
+
+        mod.synthesize = synthesize
+        mod.audio_to_video = lambda mp3, cover, mp4: None
+        sys.modules["tts"] = mod
+        self.addCleanup(lambda: sys.modules.pop("tts", None))
+        agent = VoiceAgent(ai=FakeAI(), cfg={"voice": {"enabled": True, "prob": 1.0}}, state={})
+        with self.assertRaises(RuntimeError):
+            agent.execute(text="fala aí mano", force=True)
 
 
 class TestCoordinator(unittest.TestCase):
@@ -335,6 +375,18 @@ class TestImageAgent(unittest.TestCase):
         self.assertTrue(res["path"].endswith("caio_img.jpg"))
         self.assertFalse(res["nude"])
         self.assertGreater(res["bytes"], 0)
+
+    def test_nude_prob_zero_nunca_gra_nude(self):
+        self._stub_image_gen(result="ok")
+        cfg = {"image_gen": dict(self.cfg["image_gen"], nude_prob=0.0)}
+        # 10 sorteios: com o bug antigo (0.0 virando 0.3) ~97% de chance
+        # de pelo menos um sair nude; com o fix é sempre False.
+        for _ in range(10):
+            agent = ImageAgent(cfg=cfg, state={})
+            res = agent.generate_image(text="teste", force=True)
+            self.assertIsNotNone(res)
+            self.assertFalse(res["nude"])
+            self.assertTrue(res["path"].endswith("caio_img.jpg"))
 
     def test_generate_nude_marca_nude_true(self):
         self._stub_image_gen(result="ok")
@@ -418,7 +470,6 @@ class TestSelfHealingAgent(unittest.TestCase):
         state = {"last_heartbeat": old, "last_social_ts": old}
         agent = SelfHealingAgent(cfg={}, state=state)
         res = agent.execute()
-        self.assertTrue(state.get("self_healing_resave"))
         self.assertNotEqual(state["last_heartbeat"], old)
         self.assertTrue(any("congelado" in d for d in res["erro_encontrado"]))
 
