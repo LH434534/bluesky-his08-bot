@@ -1,0 +1,36 @@
+name: watchdog
+
+# Garante que o bluesky-bot (e o telegram-bot) rodem mesmo quando o cron
+# do GitHub falha ou uma run morre sem ninguém ver. O watchdog NÃO é o
+# gatilho principal — é redundância: cron do workflow + watchdog + trigger
+# externo do Muse. Ele nunca dispara o bot em loop quando há falhas
+# repetidas: nesse caso abre/atualiza uma issue de alerta.
+on:
+  schedule:
+    - cron: "3,18,33,48 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Apenas simular (não dispara nada)"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: read
+  actions: write
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rodar watchdog
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          WATCHDOG_DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: python3 watchdog.py
