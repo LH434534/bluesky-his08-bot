@@ -551,5 +551,59 @@ class TestAntiBanExtremo(unittest.TestCase):
         self.assertLessEqual(max(seeds), jit)
 
 
+class TestTickOrder(unittest.TestCase):
+    def test_funcoes_definidas_antes_do_uso_no_fluxo(self):
+        """Regressão: run 47456744800 quebrou com NameError porque
+        _is_low_content/_looks_portuguese/_comeback_allowed eram definidos
+        DEPOIS do trecho do fluxo principal que os chama (tick.py executa
+        de cima pra baixo e o fluxo principal fica no meio do arquivo).
+        Toda função chamada (direta ou indiretamente) por um trecho de
+        fluxo principal precisa estar definida ANTES da linha que a chama."""
+        import ast
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tick.py")
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        defline = {k: v.lineno for k, v in defs.items()}
+
+        class NameFinder(ast.NodeVisitor):
+            def __init__(self):
+                self.names = set()
+
+            def visit_Name(self, node):
+                self.names.add(node.id)
+
+        def refs_of(fn):
+            f = NameFinder()
+            f.visit(defs[fn])
+            return f.names
+
+        def closure(fn, seen=None):
+            if seen is None:
+                seen = set()
+            if fn in seen or fn not in defs:
+                return seen
+            seen.add(fn)
+            for r in refs_of(fn):
+                if r in defs:
+                    closure(r, seen)
+            return seen
+
+        problems = set()
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef):
+                continue
+            f = NameFinder()
+            f.visit(n)
+            for name in f.names:
+                if name in defs:
+                    for dep in closure(name):
+                        if defline[dep] > n.lineno:
+                            problems.add((n.lineno, name, dep, defline[dep]))
+        self.assertEqual(problems, set())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
