@@ -51,8 +51,9 @@ import ai_engine as aie
 import bot_utils
 
 cfg = ba.load_config()
-if not ba.has_creds(cfg):
-    print("[!] Sem credenciais (env BSKY_HANDLE / BSKY_APP_PASSWORD).")
+if not ba.has_creds(cfg) and not ba.has_session():
+    print("[!] Sem credenciais (env BSKY_HANDLE / BSKY_APP_PASSWORD) nem sessão salva.")
+    print("    Rode uma vez: BSKY_HANDLE=<handle> python3 scripts/login_once.py")
     sys.exit(1)
 
 client = ba.BskyClient(cfg)
