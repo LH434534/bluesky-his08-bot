@@ -8,7 +8,7 @@ on:
     types: [run-telegram]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: telegram-bot
@@ -45,3 +45,16 @@ jobs:
           SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: python3 telegram_bot.py
+
+      # Persiste as preferências/memória do bot (telegram_state.json, só
+      # modo + fatos — nunca texto de conversa ou segredo) de volta p/ o
+      # repo, SOMENTE se mudou. Usa o GITHUB_TOKEN do runner; se falhar,
+      # a run NÃO pode falhar por isso (tudo com || true).
+      - name: Salvar preferências do bot (telegram_state.json)
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add telegram_state.json || true
+          git diff --cached --quiet || git commit -m "chore(telegram): salva prefs/memória do bot" || true
+          git push || true
