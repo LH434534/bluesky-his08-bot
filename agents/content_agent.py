@@ -32,7 +32,7 @@ class ContentAgent(Agent):
         return ""
 
     def generate_bio(self):
-        """Gera a bio (a bio safada fixa do ai_engine)."""
+        """Gera a bio (a bio normal fixa do ai_engine)."""
         if self.ai is None:
             return ""
         try:
