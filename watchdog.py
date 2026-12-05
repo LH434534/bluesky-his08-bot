@@ -34,6 +34,7 @@ WATCHED = (
 )
 FAIL_STREAK_ALERT = 3
 RUNS_PER_PAGE = 5
+ALERT_COMMENT_MIN_GAP_MIN = 30  # não comenta na mesma issue 2x em < 30 min
 
 
 def parse_ts(s):
@@ -126,6 +127,13 @@ def dispatch(token, repo, workflow):
     return False
 
 
+def _should_comment(updated_at, now, gap_min=ALERT_COMMENT_MIN_GAP_MIN):
+    """Evita spam de comentários: só comenta se a issue não foi atualizada recentemente."""
+    if not updated_at:
+        return True
+    return (now - parse_ts(updated_at)) >= timedelta(minutes=gap_min)
+
+
 def alert_issue(token, repo, title, body):
     """Abre a issue de alerta ou comenta na existente (sem duplicar)."""
     code, issues = gh(token, "GET", f"/repos/{repo}/issues?state=open&per_page=100")
@@ -134,6 +142,9 @@ def alert_issue(token, repo, title, body):
         return False
     for iss in issues:
         if iss.get("title") == title:
+            if not _should_comment(iss.get("updated_at"), datetime.now(timezone.utc)):
+                print(f"[watchdog] issue #{iss['number']} atualizada há pouco — sem novo comentário")
+                return True
             code, _ = gh(token, "POST",
                          f"/repos/{repo}/issues/{iss['number']}/comments",
                          {"body": body})
