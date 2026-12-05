@@ -951,6 +951,57 @@ class AIEngine:
             print("  [visao] pollinations falhou:", type(e).__name__, str(e)[:120])
             return None
 
+    # --- voz: transcricao com Groq Whisper (gratis com chave) ---
+    GROQ_WHISPER_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+    GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+
+    def transcribe_audio(self, path, timeout_s=60):
+        """Transcreve audio (OGG de voz do Telegram) com Groq Whisper
+        (whisper-large-v3-turbo, endpoint OpenAI-compativel, gratis com a
+        chave GROQ_API_KEY que ja existe no workflow do Telegram).
+        Sem a chave, retorna None — o bot avisa e segue em texto.
+        Nunca levanta excecao."""
+        key = os.environ.get("GROQ_API_KEY", "").strip()
+        if not key:
+            return None
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            print("  [voz] nao abriu audio:", type(e).__name__, str(e)[:100])
+            return None
+        if not data:
+            return None
+        import uuid
+        boundary = "----tgvoice" + uuid.uuid4().hex
+
+        def _field(name, value):
+            return (f"--{boundary}\r\nContent-Disposition: form-data; "
+                    f"name=\"{name}\"\r\n\r\n{value}\r\n").encode()
+
+        body = b"".join([
+            _field("model", self.GROQ_WHISPER_MODEL),
+            _field("language", "pt"),
+            _field("response_format", "json"),
+            (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+             f"filename=\"voice.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n").encode(),
+            data,
+            f"\r\n--{boundary}--\r\n".encode(),
+        ])
+        try:
+            req = urllib.request.Request(
+                self.GROQ_WHISPER_URL, data=body, method="POST",
+                headers={"Authorization": f"Bearer {key}",
+                         "Content-Type": f"multipart/form-data; boundary={boundary}",
+                         "User-Agent": "telegram-security-bot"})
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                d = json.loads(resp.read().decode("utf-8", "ignore"))
+            text = (d.get("text") or "").strip()
+            return text or None
+        except Exception as e:
+            print("  [voz] groq whisper falhou:", type(e).__name__, str(e)[:120])
+            return None
+
     # --- ferramentas GRATIS sem chave (roteador por intencao) ---
     # Clima (wttr.in, fallback Open-Meteo via Nominatim), cambio
     # (Frankfurter, fallback open.er-api.com), resumo Wikipedia PT, hora
