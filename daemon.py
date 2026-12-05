@@ -16,11 +16,13 @@ que o Actions tinha desde 06/11. O tick ainda tenta sincronizar
 o state no repo quando tem GITHUB_TOKEN, mas não morre se falhar.
 
 Variáveis de ambiente (nunca commitar valores):
-  BSKY_HANDLE, BSKY_APP_PASSWORD — credencial do Bluesky
+  BSKY_HANDLE, BSKY_APP_PASSWORD — credencial do Bluesky, OU sessão salva
+  em ~/.config/bsky-bot/session.json via scripts/login_once.py (refresh token)
   GITHUB_TOKEN, GITHUB_REPOSITORY — opcional, p/ sync do state
   DAEMON_INTERVAL_MIN — intervalo entre ticks (padrão 30)
   DAEMON_JITTER_MIN — jitter extra (padrão 10)
 """
+import json
 import os
 import random
 import signal
@@ -52,6 +54,28 @@ signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
 
 
+def _session_path():
+    return os.environ.get("BSKY_SESSION_PATH") or os.path.join(
+        os.path.expanduser("~"), ".config", "bsky-bot", "session.json")
+
+
+def has_credentials():
+    """True se dá pra logar: senha no env OU sessão salva por refresh token.
+
+    O daemon aceita sessão-só (login_once.py já criou session.json) para
+    não exigir a senha no ambiente do serviço — o tick também aceita.
+    """
+    if not os.environ.get("BSKY_HANDLE"):
+        return False
+    if os.environ.get("BSKY_APP_PASSWORD"):
+        return True
+    try:
+        with open(_session_path(), encoding="utf-8") as f:
+            return bool(json.load(f).get("refreshJwt"))
+    except Exception:
+        return False
+
+
 def run_tick():
     log("iniciando tick")
     start = time.time()
@@ -78,8 +102,9 @@ def run_tick():
 
 
 def main():
-    if not os.environ.get("BSKY_HANDLE") or not os.environ.get("BSKY_APP_PASSWORD"):
-        log("FALTANDO BSKY_HANDLE / BSKY_APP_PASSWORD no ambiente — abortando")
+    if not has_credentials():
+        log("FALTANDO credenciais — defina BSKY_HANDLE + BSKY_APP_PASSWORD "
+            "ou rode scripts/login_once.py para criar a sessão — abortando")
         sys.exit(2)
     log(f"daemon 24h iniciado, intervalo {INTERVAL_MIN} min + jitter {JITTER_MIN} min")
     while not STOP:
