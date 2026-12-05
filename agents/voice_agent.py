@@ -43,7 +43,13 @@ class VoiceAgent(Agent):
         cfg = self.voice_cfg()
         if not cfg.get("enabled", True):
             return {"audio": None, "video": None, "reason": "voz desativada no config"}
-        if not force and random.random() >= float(cfg.get("prob", 0.3) or 0.3):
+        _vmax = cfg.get("max_per_day", 5)
+        _vmax = 5 if _vmax is None else int(_vmax)
+        if int(self.state.get("voice_today", 0) or 0) >= _vmax:
+            return {"audio": None, "video": None, "reason": "limite de voz do dia atingido"}
+        _prob = cfg.get("prob", 0.3)
+        _prob = 0.3 if _prob is None else float(_prob)
+        if not force and random.random() >= _prob:
             return {"audio": None, "video": None, "reason": "sorteio de voz não caiu neste tick"}
         if not text:
             if self.ai is not None:
@@ -75,5 +81,9 @@ class VoiceAgent(Agent):
                 video = tts_mod.audio_to_video(mp3, cover, mp4)
             except Exception as e:
                 self.log(f"audio_to_video falhou: {e}")
+        if video is None:
+            # Falha honesta: sem vídeo, o run() marca ok=False em vez de
+            # fingir sucesso com video None (o coordenador imprimia 7/7 ok).
+            raise RuntimeError("vídeo não gerado (ffmpeg ausente ou falhou)")
         self.log(f"áudio gerado: {mp3} ({os.path.getsize(mp3)} bytes), vídeo: {video}")
         return {"audio": mp3, "video": video, "text": text, "reason": "ok"}
