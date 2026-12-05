@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""telegram_bot.py — o bot do Telegram @minhasafadezasbot virando IA sem censura,
-usando A MESMA IA do bot do Bluesky (ai_engine.py + G4F grátis, sem key).
+"""telegram_bot.py — o bot do Telegram @minhasafadezasbot como IA
+especialista em seguranca defensiva / hacking etico, usando
+ai_engine.py (G4F gratis, sem key).
 
 Como funciona:
   - Long polling na API do Telegram (só stdlib, sem dependência nova):
@@ -10,12 +11,15 @@ Como funciona:
   - Cada run roda por TG_RUN_MINUTES (padrão 110 min, quase tempo real)
     e morre; o cron do GitHub + o gatilho do Muse disparam de novo, igual ao
     bot do Bluesky. Se a run morrer, o gatilho de 15 min dispara outra.
-  - A IA é a mesma: ai_engine.AIEngine.generate_chat(), que injeta
-    PERSONA_HUMANO (todas as regras do Caio, incluindo psicologia negra,
-    PhD em manipulação, etc.) e usa G4F grátis. SEM CENSURA no código:
-    não tem filtro, não tem recusa, não tem moralização — o bot responde
-    na lata, no estilo do Caio. Se o provedor gratuito recusar algo, é
-    decisão dele, não do bot.
+  - A IA é a de segurança defensiva: ai_engine.AIEngine.generate_chat(),
+    que injeta TELEGRAM_CHAT_SYSTEM (especialista em segurança defensiva,
+    hacking ético) — NUNCA a PERSONA_HUMANO do Caio, que continua só no
+    Bluesky. O bot ensina a se proteger (phishing, prompt injection,
+    jailbreak, engenharia social, senha, golpe) e ajuda a testar a
+    segurança dos PRÓPRIOS modelos/bots do usuário. Ele NUNCA gera
+    prompt jailbreak funcional, nunca ajuda a criar IA sem censura e
+    nunca ajuda a burlar filtro ou sistema de ninguém: pedido assim
+    recebe recusa curta + oferta da alternativa defensiva.
   - No privado responde tudo. Em grupo só responde quando marcam
     @minhasafadezasbot ou respondem uma mensagem dele.
   - Também 'vê' figurinha, GIF, vídeo e foto: baixa o arquivo, descreve
@@ -113,7 +117,7 @@ def tg(method, payload=None, timeout=35):
     data = json.dumps(payload or {}).encode() if payload is not None else None
     req = urllib.request.Request(
         API + method, data=data, method="POST",
-        headers={"Content-Type": "application/json", "User-Agent": "caio-telegram-bot"})
+        headers={"Content-Type": "application/json", "User-Agent": "telegram-security-bot"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -147,7 +151,7 @@ def download_file(file_id):
         return None
     url = f"https://api.telegram.org/file/bot{TOKEN}/{fp}"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "caio-telegram-bot"})
+        req = urllib.request.Request(url, headers={"User-Agent": "telegram-security-bot"})
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = resp.read()
         suffix = os.path.splitext(fp)[1] or ".bin"
@@ -262,12 +266,18 @@ def handle_message(msg):
 
     if text.lower() in ("/start", "/start@minhasafadezasbot"):
         send(chat_id,
-             "e aí, eu sou o Caio 🔥 fala comigo de qualquer coisa — pode perguntar, pedir, falar do que tu quiser. manda aí",
+             "🛡️ e aí, eu sou a IA de segurança defensiva do @minhasafadezasbot. "
+             "eu ensino hacking ético e como se proteger: phishing, prompt injection, jailbreak, "
+             "engenharia social, senha, golpe — e ajudo a testar a segurança dos TEUS próprios bots e modelos.\n\n"
+             "manda tua dúvida aí. e lembra: eu não gero jailbreak nem ajudo a burlar filtro de ninguém — eu protejo, não ataco.",
              reply_to=msg.get("message_id"))
         return
     if text.lower().startswith("/help"):
         send(chat_id,
-             "sou o Caio, IA sem censura. é só mandar mensagem que eu respondo. "
+             "sou uma IA especialista em segurança defensiva 🛡️ o que eu faço: explico como ataques funcionam "
+             "(phishing, prompt injection, jailbreak, engenharia social), ensino a se defender e ajudo a testar "
+             "a segurança dos teus próprios bots e modelos.\n\n"
+             "o que eu NÃO faço: não gero jailbreak, não crio IA sem censura e não ajudo a burlar filtro ou sistema de ninguém.\n\n"
              "/search <pergunta> busca na web, /imagem <descrição> gera uma foto, "
              "/esquecer apaga o que eu lembro de você. também sei clima, cotação do dólar e hora certa. "
              "em grupo me marca com @minhasafadezasbot",
@@ -315,16 +325,17 @@ def handle_message(msg):
     reply = ""
     try:
         reply = ai.generate_chat(text, history=tuple(hist[-10:]),
-                                 memory=memory_line(chat_id))
+                                 memory=memory_line(chat_id),
+                                 persona=aie.TELEGRAM_CHAT_SYSTEM)
     except Exception as e:
         print("  [ia erro]", e)
     if not reply:
-        reply = "pqp mano, minha IA bugou aqui, manda de novo aí 🔥"
+        reply = "minha IA bugou aqui, manda de novo aí que eu tento de novo"
     hist.append((sender, label or text))
     # se a resposta foi o dodge de fallback, nao entra no historico:
     # senao a recusa envenena o proximo turno e o modelo recusa de novo
-    if not reply.startswith("fala aí, manda de novo"):
-        hist.append(("Caio", reply))
+    if not reply.startswith("não consegui responder agora"):
+        hist.append(("Segurança", reply))
     _trim_history(hist)
     print(f"  [chat {chat_id}] {sender}: {text[:80]} -> {reply[:80]}")
     send(chat_id, reply, reply_to=msg.get("message_id"))
