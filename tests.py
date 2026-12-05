@@ -12,6 +12,7 @@ Cobre:
 Rode com:  python3 tests.py
 """
 import base64
+import getpass
 import os
 import runpy
 import hashlib
@@ -288,6 +289,9 @@ def make_bsky_stub(log):
         def has_creds(cfg):
             return bool(cfg.get("handle") and cfg.get("app_password"))
 
+        @staticmethod
+        def has_session():
+            return False
 
         @staticmethod
         def should_engage(text, keywords):
@@ -906,6 +910,131 @@ class TestLocalState(unittest.TestCase):
         self.assertIsNotNone(saved, "tick modo local não salvou state.json")
         self.assertIn("posts", saved)
         self.assertIn("login", log)
+
+
+class TestSessionRefresh(unittest.TestCase):
+    """Sessão por refresh token (bluesky_agent.login) — tudo com stubs, sem rede."""
+
+    def setUp(self):
+        import bluesky_agent
+        self.ba = bluesky_agent
+        self.tmp = tempfile.mkdtemp()
+        self.session_path = os.path.join(self.tmp, "bsky-bot", "session.json")
+        self._old_path = self.ba.SESSION_PATH
+        self.ba.SESSION_PATH = self.session_path
+
+    def tearDown(self):
+        self.ba.SESSION_PATH = self._old_path
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _client(self, fake_req):
+        c = self.ba.BskyClient({"handle": "h", "app_password": "p"})
+        c._req = fake_req
+        return c
+
+    def _saved(self):
+        with open(self.session_path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_refresh_valido_usa_refreshSession_sem_createSession(self):
+        self.ba._save_session("refresh-antigo", "h", path=self.session_path)
+        calls = []
+
+        def fake_req(path, payload=None, method="GET"):
+            calls.append(path)
+            if "refreshSession" in path:
+                return {"accessJwt": "jwt-novo", "refreshJwt": "refresh-novo",
+                        "did": "did:test", "handle": "h"}
+            raise AssertionError(f"não deveria chamar {path}")
+
+        c = self._client(fake_req)
+        self.assertEqual(c.login(), "did:test")
+        self.assertEqual(c.jwt, "jwt-novo")
+        self.assertEqual(calls, ["/com.atproto.server.refreshSession"])
+        saved = self._saved()
+        self.assertEqual(saved["refreshJwt"], "refresh-novo")
+        self.assertNotIn("password", saved)
+        self.assertNotIn("app_password", saved)
+
+    def test_refresh_invalido_cai_para_createSession(self):
+        self.ba._save_session("refresh-ruim", "h", path=self.session_path)
+        calls = []
+
+        def fake_req(path, payload=None, method="GET"):
+            calls.append(path)
+            if "refreshSession" in path:
+                raise RuntimeError("HTTP 401: Bad refresh token")
+            return {"accessJwt": "jwt-2", "refreshJwt": "refresh-2",
+                    "did": "did:test", "handle": "h"}
+
+        c = self._client(fake_req)
+        self.assertEqual(c.login(), "did:test")
+        self.assertEqual(calls, ["/com.atproto.server.refreshSession",
+                                 "/com.atproto.server.createSession"])
+        self.assertEqual(self._saved()["refreshJwt"], "refresh-2")
+
+    def test_sem_arquivo_vai_direto_para_createSession(self):
+        calls = []
+
+        def fake_req(path, payload=None, method="GET"):
+            calls.append(path)
+            return {"accessJwt": "jwt-3", "refreshJwt": "refresh-3",
+                    "did": "did:test", "handle": "h"}
+
+        c = self._client(fake_req)
+        self.assertEqual(c.login(), "did:test")
+        self.assertEqual(calls, ["/com.atproto.server.createSession"])
+        self.assertTrue(self.ba.has_session())
+
+    def test_save_session_cria_dir_0700_e_arquivo_0600(self):
+        p = self.ba._save_session("rt", "h", path=self.session_path)
+        self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o600")
+        self.assertEqual(oct(os.stat(os.path.dirname(p)).st_mode & 0o777), "0o700")
+        self.assertEqual(self._saved(), {"handle": "h", "refreshJwt": "rt"})
+
+    def test_has_session_falso_sem_arquivo(self):
+        self.assertFalse(self.ba.has_session())
+        self.assertIsNone(self.ba._load_session(path=self.session_path))
+
+    def test_login_once_usa_getpass_e_forca_createSession(self):
+        import importlib.util
+        path = os.path.join(HERE, "scripts", "login_once.py")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("getpass.getpass", src)
+        self.assertNotIn("sys.argv", src)  # senha nunca vem de argumento
+        spec = importlib.util.spec_from_file_location("login_once_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        created = {}
+
+        class FakeClient:
+            def __init__(self, cfg):
+                created["cfg"] = cfg
+
+            def login(self, force_password=False):
+                created["force"] = force_password
+                return "did:test"
+
+        old_client = self.ba.BskyClient
+        old_getpass = getpass.getpass
+        old_handle = os.environ.get("BSKY_HANDLE")
+        try:
+            self.ba.BskyClient = FakeClient
+            getpass.getpass = lambda prompt="": "senha-falsa"
+            os.environ["BSKY_HANDLE"] = "h"
+            self.assertEqual(mod.main(), 0)
+        finally:
+            self.ba.BskyClient = old_client
+            getpass.getpass = old_getpass
+            if old_handle is None:
+                os.environ.pop("BSKY_HANDLE", None)
+            else:
+                os.environ["BSKY_HANDLE"] = old_handle
+        self.assertEqual(created["cfg"]["app_password"], "senha-falsa")
+        self.assertTrue(created["force"])
 
 
 if __name__ == "__main__":
