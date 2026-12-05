@@ -603,6 +603,39 @@ class TestTickOrder(unittest.TestCase):
         self.assertEqual(problems, set())
 
 
+class TestTimeContext(unittest.TestCase):
+    """O bot precisa saber o horário real de São Paulo ao gerar texto."""
+
+    def test_now_context_traz_dia_e_periodo_reais(self):
+        import ai_engine
+        from datetime import datetime as _dt
+        try:
+            from zoneinfo import ZoneInfo
+            now = _dt.now(ZoneInfo("America/Sao_Paulo"))
+        except Exception:
+            now = _dt.now()
+        dias = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+        ctx = ai_engine.now_context()
+        self.assertIn(dias[now.weekday()], ctx)
+        self.assertIn("São Paulo", ctx)
+        periodo = "madrugada" if now.hour < 6 else "manhã" if now.hour < 12 else "tarde" if now.hour < 18 else "noite"
+        self.assertIn(periodo, ctx)
+        self.assertIn(f"{now.hour:02d}:{now.minute:02d}", ctx)
+
+    def test_persona_system_injeta_horario_real(self):
+        import ai_engine
+        sys = ai_engine.persona_system("teste")
+        self.assertIn("Agora são", sys)
+        self.assertIn("nunca diga o dia da semana errado", sys)
+
+    def test_tick_usa_fuso_sao_paulo_explicito(self):
+        import os as _os
+        src = open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "tick.py"), encoding="utf-8").read()
+        self.assertIn("ZoneInfo", src)
+        self.assertIn("America/Sao_Paulo", src)
+        self.assertIn("def _sp_now", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
