@@ -16,7 +16,8 @@ concurrency:
 
 jobs:
   run:
-    if: github.event_name == 'schedule' || github.actor == 'LH434534'
+    # github-actions[bot] é o watchdog (dispara com GITHUB_TOKEN).
+    if: github.event_name == 'schedule' || github.actor == 'LH434534' || github.actor == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
