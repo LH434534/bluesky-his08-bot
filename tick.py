@@ -240,8 +240,17 @@ if not ia_use:
     print("[ops] circuit breaker IA aberto — fallback fixo até cooldown")
 
 
+def _sp_now():
+    """Horário real de São Paulo, independente do TZ do runner."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Sao_Paulo"))
+    except Exception:
+        return datetime.now()
+
+
 def today():
-    return time.strftime("%Y-%m-%d")
+    return _sp_now().strftime("%Y-%m-%d")
 
 
 def reset_if_new_day():
@@ -438,7 +447,7 @@ atexit.register(save_state)
 
 # ------------------------------------------------------------ helpers anti-ban
 def day_seed(tag):
-    h = hashlib.sha256(f"{time.strftime('%Y-%m-%d')}:{tag}".encode("utf-8")).hexdigest()
+    h = hashlib.sha256(f"{today()}:{tag}".encode("utf-8")).hexdigest()
     return int(h[:8], 16)
 
 
@@ -653,7 +662,8 @@ force_bio = os.environ.get("BSKY_FORCE_BIO", "").strip().lower() in ("1", "true"
 force_avatar = os.environ.get("BSKY_FORCE_AVATAR", "").strip().lower() in ("1", "true", "yes", "sim")
 
 # janela noturna e presença
-now_min = time.localtime().tm_hour * 60 + time.localtime().tm_min
+_sp = _sp_now()
+now_min = _sp.hour * 60 + _sp.minute
 night_start = asp.get("night_start_min", 1410)   # 23:30
 night_end = asp.get("night_end_min", 450)        # 07:30
 is_night = now_min >= night_start or now_min < night_end
@@ -1400,7 +1410,7 @@ def smart_extra_mult():
     if not ebyh:
         return 1.0
     top = sorted(ebyh, key=ebyh.get, reverse=True)[:sh_cfg.get("boost_top_hours", 2)]
-    if str(time.localtime().tm_hour) in top:
+    if str(_sp_now().hour) in top:
         return 1.0 + sh_cfg.get("boost_mult", 0.4)
     return 1.0
 
@@ -1819,7 +1829,7 @@ if not rate_limited and bsky_ok and not block_reason:
         sleep_human(*asp.get("pause_pre_post", [60, 180]))
         safe_post(texto, "forcado", img_prob=img_prob)
 
-    cur_min = time.localtime().tm_hour * 60 + time.localtime().tm_min
+    cur_min = _sp_now().hour * 60 + _sp_now().minute
     jit = asp.get("schedule_jitter_min", 20)
     for s in cfg.get("schedule", []):
         if s.get("action") != "post":
