@@ -11,11 +11,13 @@ Cobre:
 
 Rode com:  python3 tests.py
 """
+import base64
 import os
 import runpy
 import hashlib
 import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -285,6 +287,7 @@ def make_bsky_stub(log):
         @staticmethod
         def has_creds(cfg):
             return bool(cfg.get("handle") and cfg.get("app_password"))
+
 
         @staticmethod
         def should_engage(text, keywords):
@@ -754,6 +757,155 @@ class TestTickResilience(unittest.TestCase):
         self.assertEqual(out["author_last_ts"], {})
         self.assertEqual(out["sched_done"], {})
         self.assertEqual(out["posts"], 3)
+
+
+class TestLocalState(unittest.TestCase):
+    """BSKY_LOCAL_STATE=1: estado só local, sem rede e sem issue de alerta."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.state_file = os.path.join(self.tmp, "state.json")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _tick_ns(self, local=True, repo="", token="", state=None, gh_api=None):
+        """Executa só os trechos de estado do tick.py num namespace isolado."""
+        import ast
+        with open(os.path.join(HERE, "tick.py"), encoding="utf-8") as f:
+            src = f.read()
+        tree = ast.parse(src)
+        ns = {
+            "os": os, "json": json, "base64": base64, "sys": sys,
+            "LOCAL_STATE": local, "REPO": repo, "GH_TOKEN": token,
+            "STATE_PATH": self.state_file,
+            "state": dict(state or {}),
+            "today": lambda: "2026-12-04",
+            "FINAL_EXIT": 0,
+        }
+        calls = {"gh": []}
+
+        def fake_gh(method, path, payload=None):
+            calls["gh"].append((method, path))
+            if gh_api is not None:
+                return gh_api(method, path, payload)
+            raise AssertionError(f"rede tocada no modo local: {method} {path}")
+
+        ns["gh_api"] = fake_gh
+        wanted = {"_STATE_DEFAULTS", "load_state", "save_state", "open_alert_issue"}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in wanted:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "tick.py", "exec"), ns)
+            elif isinstance(node, ast.FunctionDef) and node.name in wanted:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "tick.py", "exec"), ns)
+        ns["_calls"] = calls
+        return ns
+
+    def test_save_local_escreve_arquivo_sem_rede(self):
+        ns = self._tick_ns(local=True, repo="LH434534/bluesky-his08-bot",
+                           token="ghp-falso", state={"likes": 3, "date": "2026-12-04"})
+        ns["save_state"]()
+        self.assertEqual(ns["_calls"]["gh"], [])
+        with open(self.state_file, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["likes"], 3)
+
+    def test_save_local_sem_github_token_tambem_funciona(self):
+        ns = self._tick_ns(local=True, repo="", token="", state={"likes": 1})
+        ns["save_state"]()
+        self.assertEqual(ns["_calls"]["gh"], [])
+        with open(self.state_file, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["likes"], 1)
+
+    def test_load_local_usa_cache_sem_rede(self):
+        with open(self.state_file, "w", encoding="utf-8") as f:
+            json.dump({"likes": 7, "date": "2026-12-04"}, f)
+        ns = self._tick_ns(local=True, repo="x", token="y")
+        st = ns["load_state"]()
+        self.assertEqual(ns["_calls"]["gh"], [])
+        self.assertEqual(st["likes"], 7)
+
+    def test_load_local_sem_arquivo_comeca_do_zero_sem_abortar(self):
+        ns = self._tick_ns(local=True)
+        st = ns["load_state"]()  # não levanta SystemExit
+        self.assertEqual(ns["_calls"]["gh"], [])
+        self.assertEqual(st["likes"], 0)
+        self.assertIn("seen_uris", st)
+
+    def test_open_alert_issue_bloqueado_no_modo_local(self):
+        ns = self._tick_ns(local=True, repo="x", token="y",
+                           state={"alert_issue_date": ""})
+        self.assertFalse(ns["open_alert_issue"]("titulo", "corpo"))
+        self.assertEqual(ns["_calls"]["gh"], [])
+
+    def test_modo_github_inalterado_abre_issue_no_repo(self):
+        # flag desligada: open_alert_issue continua tentando o POST no repo
+        def fake_gh(method, path, payload=None):
+            return 201, {"html_url": "https://github.com/x/issues/1"}
+        ns = self._tick_ns(local=False, repo="x", token="y",
+                           state={"alert_issue_date": ""}, gh_api=fake_gh)
+        self.assertTrue(ns["open_alert_issue"]("titulo", "corpo"))
+        self.assertEqual(ns["_calls"]["gh"], [("POST", "/repos/x/issues")])
+
+    def test_tick_completo_modo_local_sem_github_token(self):
+        """Smoke: tick com BSKY_LOCAL_STATE=1 e sem GITHUB_TOKEN roda e salva local."""
+        import time, random
+        log = []
+        modules = {
+            "bluesky_agent": make_bsky_stub(log),
+            "ai_engine": make_ai_stub(),
+        }
+        state_file = os.path.join(HERE, "state.json")
+        with open(state_file, "w", encoding="utf-8") as f:
+            f.write('{"date":"", "likes":0, "replies":0, "posts":0, "follows":0, '
+                    '"likes_hour":0, "hour_key":"", "authors_today":[], "seen_uris":[], '
+                    '"reply_history":[], "post_history":[], "bio_date":"", "avatar_date":"", '
+                    '"sched_done":{}, "last_heartbeat":""}')
+        env = {
+            "BSKY_HANDLE": "test", "BSKY_APP_PASSWORD": "test",
+            "BSKY_FORCE_POST": "1", "BSKY_FORCE_TEXT": "post local #teste",
+            "G4F": "", "GITHUB_REPOSITORY": "", "GITHUB_TOKEN": "",
+            "BSKY_LOCAL_STATE": "1",
+        }
+        old_env = {k: os.environ.get(k) for k in env}
+        old_time = old_localtime = old_random = None
+        saved = None
+        try:
+            for k, v in env.items():
+                os.environ[k] = v
+            old_time = time.sleep
+            time.sleep = lambda s: None
+            old_localtime = time.localtime
+            time.localtime = lambda t=None: old_localtime(1601733600)
+            old_random = (random.random, random.uniform)
+            random.random = lambda: 0.05
+            random.uniform = lambda a, b: 0.0
+            with mock.patch.dict(sys.modules, modules):
+                try:
+                    runpy.run_path(os.path.join(HERE, "tick.py"), run_name="__main__")
+                except SystemExit as e:
+                    code = e.code
+                else:
+                    code = 0
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            time.sleep = old_time
+            time.localtime = old_localtime
+            random.random, random.uniform = old_random
+            if os.path.exists(state_file):
+                with open(state_file, encoding="utf-8") as f:
+                    saved = json.load(f)
+                os.remove(state_file)
+        self.assertEqual(code, 0)
+        self.assertIsNotNone(saved, "tick modo local não salvou state.json")
+        self.assertIn("posts", saved)
+        self.assertIn("login", log)
 
 
 if __name__ == "__main__":
