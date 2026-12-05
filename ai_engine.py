@@ -222,6 +222,11 @@ class AIEngine:
         """Valida texto gerado. Retorna True se pode ser usado."""
         if not text or not text.strip():
             return False
+        # sem conteúdo real: curto demais, poucas palavras ou só risada/emoji
+        _body = re.sub(r"#\S+", "", text).strip()
+        _words = re.findall(r"[A-Za-zÀ-ÿ0-9]+", _body)
+        if len(_body) < 12 or len(_words) < 2:
+            return False
         if len(text) > limit:
             return False
         if _MARKDOWN_RE.search(text):
