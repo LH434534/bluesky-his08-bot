@@ -585,6 +585,7 @@ except RuntimeError as e:
 
 trending_posts = []
 trending_topics = []
+_TOPICS_USED_THIS_RUN = set()
 if auto.get("trending_enabled", True):
     try:
         hot = client.get_popular(limit=20)
@@ -758,12 +759,12 @@ def do_reply(info, text=None):
                 METRICS.error("ia.reply")
                 IA_CB.record_failure()
                 text = ""
-            if text and text not in state["reply_history"]:
+            if text and not _is_low_content(text) and text not in state["reply_history"]:
                 break
             text = ""
         if not text:
             tpl = mood_templates() or engage.get("reply_templates", [])
-            tpl = [t for t in tpl if aie.AIEngine._reply_is_contextual(info["text"], t)]
+            tpl = [t for t in tpl if not _is_low_content(t) and aie.AIEngine._reply_is_contextual(info["text"], t)]
             if not tpl:
                 print("  [reply] descartado: nenhum fallback contextual")
                 return
@@ -887,12 +888,12 @@ def do_comment_reply(notif, root_uri, root_cid, comment_text):
                 METRICS.error("ia.reply")
                 IA_CB.record_failure()
                 text = ""
-            if text and text not in state["reply_history"]:
+            if text and not _is_low_content(text) and text not in state["reply_history"]:
                 break
             text = ""
     if not text:
         tpl = mood_templates() or engage.get("reply_templates", [])
-        tpl = [t for t in tpl if aie.AIEngine._reply_is_contextual(comment_text, t)]
+        tpl = [t for t in tpl if not _is_low_content(t) and aie.AIEngine._reply_is_contextual(comment_text, t)]
         if not tpl:
             print("  [coment] descartado: nenhum fallback contextual")
             return False
@@ -1393,6 +1394,8 @@ def do_boost(info):
         return False
     if is_spamish(info):
         return False
+    if not _looks_portuguese(info.get("text", "")):
+        return False
     try:
         client.repost(info["uri"], info["cid"])
         state["boosts"] = state.get("boosts", 0) + 1
@@ -1622,8 +1625,36 @@ def _gen_img(texto):
         return None
 
 
+_LAUGH_ONLY_RE = re.compile(r"^(?:k+|h+a+|rs+|hehe|haha|😂|🤣|🔥|❤|🩶|👏|😍|\s|[.!?,])+$", re.IGNORECASE)
+_PT_WORDS = {" de ", " que ", " pra ", " tá ", " mano ", " slk ", " véi ", " com ",
+            " por ", " uma ", " você ", " não ", " sim ", " isso ", " essa ", " esse ",
+            " aqui ", " hoje ", " mais ", " muito ", " meu ", " minha ", " ele ",
+            " ela ", " foi ", " vai ", " tem ", " tô ", " né ", " kkk ", " pra "}
+
+
+def _is_low_content(text):
+    """Texto sem conteúdo real: curto, poucas palavras ou só risada/emoji."""
+    t = (text or "").strip()
+    if len(t) < 12:
+        return True
+    if len(re.findall(r"[A-Za-zÀ-ÿ0-9]+", t)) < 2:
+        return True
+    if _LAUGH_ONLY_RE.match(t):
+        return True
+    return False
+
+
+def _looks_portuguese(text):
+    """Heurística leve: repost só de post em português."""
+    t = " " + (text or "").casefold() + " "
+    return sum(1 for w in _PT_WORDS if w in t) >= 2
+
+
 def safe_post(texto, tag, img_prob=0.0):
     if not texto:
+        return
+    if _is_low_content(texto):
+        print(f"  [humano] post sem conteúdo, descartado ({tag})")
         return
     # corte defensivo (limite do Bluesky é 300) + dedupe por chave normalizada
     texto = bot_utils.fit_length(texto, 295)
@@ -1772,10 +1803,12 @@ if not rate_limited and bsky_ok and not block_reason:
     trend_prob = auto.get("trending_post_prob", 0.35)
     if not is_night and ia_use and (trending_posts or trending_topics) and random.random() < trend_prob:
         tema = None
-        if trending_topics:
-            tema = random.choice(trending_topics)
-        elif trending_posts:
-            tema = post_info(random.choice(trending_posts))["text"]
+        for _ in range(5):
+            cand = random.choice(trending_topics) if trending_topics else post_info(random.choice(trending_posts))["text"]
+            if cand not in _TOPICS_USED_THIS_RUN:
+                tema = cand
+                _TOPICS_USED_THIS_RUN.add(cand)
+                break
         if tema:
             try:
                 sleep_human(*asp.get("pause_pre_post", [60, 180]))
