@@ -354,10 +354,28 @@
   "enabled": true,
   "bot_username": "minhasafadezasbot",
   "run_minutes": 110,
-  "ai": "G4F gratis em paralelo (gpt-4o-mini, deepseek-v3, llama-3.3-70b, auto) + busca DuckDuckGo sem chave; com GEMINI_API_KEY, GROQ_API_KEY ou OPENROUTER_API_KEY (todas gratis, sem cartao) o bot tenta esses providers primeiro",
-  "web_search": {"enabled": true, "max_results": 2},
+  "ai": "G4F gratis em paralelo (gpt-4o-mini, deepseek-v3, llama-3.3-70b, auto) + busca DuckDuckGo sem chave; com chave gratis (sem cartao) tenta primeiro, em paralelo: GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, NVIDIA_API_KEY (Nemotron 550B), ZAI_API_KEY (GLM Flash), SAMBANOVA_API_KEY, COHERE_API_KEY — todas opcionais, via secret do GitHub, nunca no codigo",
+  "tools": {
+   "enabled": true,
+   "note": "Roteador por intencao antes do LLM, tudo gratis sem chave: clima (wttr.in, fallback Open-Meteo via Nominatim), cambio USD/EUR/GBP->BRL (Frankfurter, fallback open.er-api.com), resumo Wikipedia PT, hora de SP local, calculadora local segura. Cache em memoria com TTL (clima 45min, cambio 60min, wiki 24h); se falhar, o chat segue sem a ferramenta."
+  },
+  "memory": {
+   "enabled": true,
+   "note": "Memoria simples so na run: aprende nome/cidade/gostos por regex (max 10 fatos por chat) e injeta 1-2 linhas no prompt; /esquecer apaga a memoria e o historico do chat."
+  },
+  "image": {
+   "enabled": true,
+   "command": "/imagem <descricao>",
+   "note": "Gera imagem via Pollinations (model=flux, gratis sem chave) e envia como foto; o Telegram baixa a URL direto, sem baixar o arquivo no runner."
+  },
+  "web_search": {
+   "enabled": true,
+   "max_results": 2
+  },
   "history_turns": 10,
-  "note": "Token fica no secret TELEGRAM_BOT_TOKEN do GitHub, nunca no codigo. No privado responde tudo; em grupo so quando marcam @minhasafadezasbot."
+  "chat_deadline_seconds": 45,
+  "chat_max_chars": 900,
+  "note": "Token fica no secret TELEGRAM_BOT_TOKEN do GitHub, nunca no codigo. No privado responde tudo; em grupo so quando marcam @minhasafadezasbot. Esta secao e so documentacao: o codigo nunca le config.json."
  },
  "comeback": {
   "enabled": true,
