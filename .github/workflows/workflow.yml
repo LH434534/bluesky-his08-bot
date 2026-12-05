@@ -54,7 +54,9 @@ concurrency:
 jobs:
   run:
     # repo pode ser público p/ Actions ilimitado: bloqueia dispatch de estranhos
-    if: github.event_name == 'schedule' || github.actor == 'LH434534'
+    # github-actions[bot] é o watchdog (dispara com GITHUB_TOKEN) — dispatch
+    # via API exige token com acesso de escrita ao repo, então é seguro.
+    if: github.event_name == 'schedule' || github.actor == 'LH434534' || github.actor == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -87,3 +89,20 @@ jobs:
           AI_API_URL: ${{ secrets.AI_API_URL }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
         run: python3 tick.py
+
+  alert-on-failure:
+    # Só roda quando o job do bot falha (não quando é pulado): abre/atualiza
+    # uma issue rolante com o link da run. O watchdog não dispara o bot
+    # enquanto houver 3 falhas seguidas — alguém precisa olhar os logs.
+    needs: [run]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reportar falha numa issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 watchdog.py --report-failure workflow.yml "${{ github.run_id }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
