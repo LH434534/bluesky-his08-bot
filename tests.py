@@ -187,6 +187,21 @@ class TestBlueskyAgent(unittest.TestCase):
         self.assertEqual(args[1]["collection"], "app.bsky.graph.follow")
         self.assertEqual(args[1]["record"]["subject"], "did:alvo")
 
+    def test_login_sem_accessJwt_levanta_RuntimeError(self):
+        self.client._req = mock.Mock(return_value={})
+        with self.assertRaises(RuntimeError):
+            self.client.login()
+
+    def test_login_com_accessJwt_ok(self):
+        self.client._req = mock.Mock(return_value={"accessJwt": "jwt-x", "did": "did:test"})
+        self.assertEqual(self.client.login(), "did:test")
+        self.assertEqual(self.client.jwt, "jwt-x")
+
+    def test_should_engage_tolera_None(self):
+        self.assertFalse(self.ba.should_engage(None, None))
+        self.assertFalse(self.ba.should_engage("texto normal", None))
+        self.assertTrue(self.ba.should_engage("curti música", [None, "música"]))
+
 
 def make_bsky_stub(log):
     """Stub de bluesky_agent sem rede: registra chamadas e devolve dados típicos."""
@@ -698,6 +713,47 @@ class TestWatchdog(unittest.TestCase):
         self.assertEqual(watchdog.decide([self._run(90)], now, 120)[0], "skip")
         # sucesso há 150 min: fora do limiar -> dispara
         self.assertEqual(watchdog.decide([self._run(150)], now, 120)[0], "dispatch")
+
+    def test_should_comment_respeita_gap(self):
+        import watchdog
+        now = datetime.now(timezone.utc)
+        recent = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old = (now - timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertFalse(watchdog._should_comment(recent, now))
+        self.assertTrue(watchdog._should_comment(old, now))
+        self.assertTrue(watchdog._should_comment(None, now))
+
+
+class TestTickResilience(unittest.TestCase):
+    """Regressões da auditoria de resiliência do tick."""
+
+    def _tick_source(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tick.py")
+        return open(path, encoding="utf-8").read()
+
+    def test_login_depois_do_load_state(self):
+        src = self._tick_source()
+        self.assertLess(src.index("state = load_state()"),
+                        src.index("client.login()"))
+
+    def test_sanitize_state_corrige_tipos(self):
+        import ast
+        src = self._tick_source()
+        tree = ast.parse(src)
+        node = next(n for n in tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_sanitize_state")
+        ns = {}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "tick.py", "exec"), ns)
+        bad = {"seen_uris": "não-lista", "likes": "dez", "metrics": [1, 2],
+               "author_last_ts": "x", "sched_done": None, "posts": 3}
+        out = ns["_sanitize_state"](bad)
+        self.assertEqual(out["seen_uris"], [])
+        self.assertEqual(out["likes"], 0)
+        self.assertEqual(out["metrics"], {})
+        self.assertEqual(out["author_last_ts"], {})
+        self.assertEqual(out["sched_done"], {})
+        self.assertEqual(out["posts"], 3)
 
 
 if __name__ == "__main__":
