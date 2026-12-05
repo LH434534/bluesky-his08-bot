@@ -334,7 +334,10 @@
  },
  "agents": {
   "enabled": true,
-  "note": "Sistema multi-agente em agents/: content, engagement, growth, dm, voice, coordenados por MultiAgentCoordinator no fim do tick."
+  "note": "Sistema multi-agente em agents/: content, engagement, growth, dm, voice, coordenados por MultiAgentCoordinator no fim do tick.",
+  "self_healing": {
+   "max_fixes_per_tick": 3
+  }
  },
  "image_gen": {
   "enabled": true,
@@ -351,7 +354,7 @@
   "enabled": true,
   "bot_username": "minhasafadezasbot",
   "run_minutes": 110,
-  "ai": "mesma ai_engine do Bluesky (G4F gratis, persona Caio, sem censura no codigo)",
+  "ai": "mesma ai_engine do Bluesky (G4F gratis, persona Caio normal)",
   "note": "Token fica no secret TELEGRAM_BOT_TOKEN do GitHub, nunca no codigo. No privado responde tudo; em grupo so quando marcam @minhasafadezasbot."
  },
  "comeback": {
