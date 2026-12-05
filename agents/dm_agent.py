@@ -13,9 +13,12 @@ api.bsky.chat, com o mesmo accessJwt do client. Usa os métodos do client
 se eles existirem, senão faz a chamada direta aqui.
 """
 import json
+import random
+import time
 import urllib.request
 import urllib.error
 import urllib.parse
+from datetime import datetime, timezone
 
 from agents.base import Agent
 
@@ -102,8 +105,28 @@ class DMAgent(Agent):
         cfg = self.dm_cfg()
         if not cfg.get("enabled", True):
             return {"replied": 0, "reason": "dm desativado no config"}
-        max_per_tick = int(cfg.get("max_per_tick", 3) or 3)
         my_did = getattr(self.client, "did", None) if self.client else None
+        if not my_did:
+            return {"replied": 0, "reason": "sem did (login?)"}
+        _bu = self.state.get("blocked_until") or ""
+        if _bu:
+            try:
+                if datetime.fromisoformat(_bu).timestamp() > time.time():
+                    return {"replied": 0, "reason": "modo proteção ativo"}
+            except (TypeError, ValueError):
+                pass
+        _today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self.state.get("dm_date") != _today:
+            self.state["dm_date"] = _today
+            self.state["dms_today"] = 0
+        _max_day = cfg.get("max_per_day", 20)
+        _max_day = 20 if _max_day is None else int(_max_day)
+        if int(self.state.get("dms_today", 0) or 0) >= _max_day:
+            return {"replied": 0, "reason": "limite de DMs do dia atingido"}
+        _rprob = cfg.get("reply_prob", 0.9)
+        _rprob = 0.9 if _rprob is None else float(_rprob)
+        _mpt = cfg.get("max_per_tick", 3)
+        max_per_tick = 3 if _mpt is None else int(_mpt)
         seen = self._seen()
         replied = 0
         checked = 0
@@ -126,6 +149,8 @@ class DMAgent(Agent):
             msg_id = last.get("id")
             if msg_id and msg_id in seen:
                 continue
+            if random.random() >= _rprob:
+                continue
             text = self._reply_text(last.get("text") or "")
             if not text:
                 continue
@@ -134,5 +159,7 @@ class DMAgent(Agent):
                 seen.append(msg_id)
                 self.state["dm_seen"] = seen[-500:]
             replied += 1
+            self.state["dms_today"] = int(self.state.get("dms_today", 0) or 0) + 1
+            time.sleep(2)
             self.log(f"respondi DM em {convo_id}: {text[:60]!r}")
         return {"replied": replied, "checked": checked, "reason": "ok"}
