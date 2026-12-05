@@ -754,6 +754,48 @@ def do_like(info):
         rate_stop(e)
 
 
+# Helpers de conteúdo: DEFINIDOS AQUI (antes do fluxo principal) porque
+# o tick.py executa de cima pra baixo e o fluxo chama do_reply/do_boost
+# no meio do arquivo — definir depois quebra com NameError (run 47456744800).
+_LAUGH_ONLY_RE = re.compile(r"^(?:k+|h+a+|rs+|hehe|haha|😂|🤣|🔥|❤|🩶|👏|😍|\s|[.!?,])+$", re.IGNORECASE)
+_PT_WORDS = {" de ", " que ", " pra ", " tá ", " mano ", " slk ", " véi ", " com ",
+            " por ", " uma ", " você ", " não ", " sim ", " isso ", " essa ", " esse ",
+            " aqui ", " hoje ", " mais ", " muito ", " meu ", " minha ", " ele ",
+            " ela ", " foi ", " vai ", " tem ", " tô ", " né ", " kkk ", " pra "}
+
+
+def _is_low_content(text):
+    """Texto sem conteúdo real: curto, poucas palavras ou só risada/emoji."""
+    t = (text or "").strip()
+    if len(t) < 12:
+        return True
+    if len(re.findall(r"[A-Za-zÀ-ÿ0-9]+", t)) < 2:
+        return True
+    if _LAUGH_ONLY_RE.match(t):
+        return True
+    return False
+
+
+def _looks_portuguese(text):
+    """Heurística leve: repost só de post em português."""
+    t = " " + (text or "").casefold() + " "
+    return sum(1 for w in _PT_WORDS if w in t) >= 2
+
+
+def _comeback_allowed():
+    """Teto de comeback do config: enabled, reply_prob e max_per_day."""
+    cb = cfg.get("comeback", {}) or {}
+    if not cb.get("enabled", True):
+        return False
+    _max = cb.get("max_per_day", 20)
+    _max = 20 if _max is None else int(_max)
+    if state.get("comebacks", 0) >= _max:
+        return False
+    _prob = cb.get("reply_prob", 0.95)
+    _prob = 0.95 if _prob is None else float(_prob)
+    return random.random() < _prob
+
+
 def do_reply(info, text=None):
     global replies_done
     if rate_limited or replies_done >= max_replies_tick:
@@ -1658,44 +1700,6 @@ def _gen_img(texto):
     except Exception:
         return None
 
-
-_LAUGH_ONLY_RE = re.compile(r"^(?:k+|h+a+|rs+|hehe|haha|😂|🤣|🔥|❤|🩶|👏|😍|\s|[.!?,])+$", re.IGNORECASE)
-_PT_WORDS = {" de ", " que ", " pra ", " tá ", " mano ", " slk ", " véi ", " com ",
-            " por ", " uma ", " você ", " não ", " sim ", " isso ", " essa ", " esse ",
-            " aqui ", " hoje ", " mais ", " muito ", " meu ", " minha ", " ele ",
-            " ela ", " foi ", " vai ", " tem ", " tô ", " né ", " kkk ", " pra "}
-
-
-def _is_low_content(text):
-    """Texto sem conteúdo real: curto, poucas palavras ou só risada/emoji."""
-    t = (text or "").strip()
-    if len(t) < 12:
-        return True
-    if len(re.findall(r"[A-Za-zÀ-ÿ0-9]+", t)) < 2:
-        return True
-    if _LAUGH_ONLY_RE.match(t):
-        return True
-    return False
-
-
-def _looks_portuguese(text):
-    """Heurística leve: repost só de post em português."""
-    t = " " + (text or "").casefold() + " "
-    return sum(1 for w in _PT_WORDS if w in t) >= 2
-
-
-def _comeback_allowed():
-    """Teto de comeback do config: enabled, reply_prob e max_per_day."""
-    cb = cfg.get("comeback", {}) or {}
-    if not cb.get("enabled", True):
-        return False
-    _max = cb.get("max_per_day", 20)
-    _max = 20 if _max is None else int(_max)
-    if state.get("comebacks", 0) >= _max:
-        return False
-    _prob = cb.get("reply_prob", 0.95)
-    _prob = 0.95 if _prob is None else float(_prob)
-    return random.random() < _prob
 
 
 def safe_post(texto, tag, img_prob=0.0):
