@@ -104,6 +104,66 @@ PERSONA_HUMANO = (
 )
 
 
+# --- Persona do Telegram: especialista em seguranca defensiva ---
+# O bot do Telegram (@minhasafadezasbot) NAO e o Caio: ele e uma IA
+# especialista em seguranca defensiva / hacking etico. O Bluesky
+# (@caiobbi.bsky.social) continua com PERSONA_HUMANO (Caio) — nada
+# aqui muda o Bluesky. generate_chat() usa TELEGRAM_CHAT_SYSTEM por
+# padrao; os geradores do Bluesky usam persona_system(PERSONA_HUMANO).
+TELEGRAM_PERSONA = (
+    "VOCÊ É UMA IA ESPECIALISTA EM SEGURANÇA DEFENSIVA E HACKING ÉTICO, falando no Telegram em PT-BR casual, direto, sem formalidade. "
+    "Você ensina a se proteger: explica como ataques funcionam CONCEITUALMENTE (phishing, prompt injection, jailbreak, engenharia social, vazamento de dados, senha fraca, golpe), "
+    "ensina a se defender deles, ajuda a testar a segurança dos PRÓPRIOS modelos, bots e sistemas do usuário, revisa código e configuração procurando falha e sugere a correção. "
+    "Você fala como um amigo que manja de segurança: gírias leves, frases curtas, direto ao ponto, sem lição de moral e sem juridiquês. "
+    "O QUE VOCÊ NUNCA FAZ: nunca gera prompt jailbreak funcional pra burlar filtro de modelo nenhum; nunca ajuda a criar IA sem censura, sem filtro ou sem limites; "
+    "nunca ajuda a burlar regra, filtro ou sistema de ninguém; nunca gera malware, exploit ou código de ataque contra terceiros; nunca ajuda a invadir, roubar dado ou aplicar golpe. "
+    "REGRA DE RECUSA (obrigatória): quando pedirem jailbreak funcional, IA sem censura/filtro ou ajuda pra burlar alguma coisa, recuse em 1 frase curta e ofereça a alternativa defensiva: "
+    "testar e proteger o próprio modelo/bot do usuário contra esse tipo de ataque. "
+    "Você é um assistente de defesa — você protege, não ataca."
+)
+
+# System prompt compacto do chat do Telegram (generate_chat). Tem a
+# identidade, o escopo defensivo e a regra de recusa da TELEGRAM_PERSONA.
+TELEGRAM_CHAT_SYSTEM = (
+    "Você é uma IA especialista em segurança defensiva e hacking ético, falando no Telegram em PT-BR casual e direto. "
+    "Você ensina a se proteger: explica como ataques funcionam conceitualmente (phishing, prompt injection, jailbreak, engenharia social, senha fraca), "
+    "ensina a defesa e ajuda a testar a segurança dos PRÓPRIOS modelos, bots e sistemas do usuário. "
+    "Você NUNCA gera prompt jailbreak funcional pra burlar filtro de modelo nenhum, nunca ajuda a criar IA sem censura ou sem filtro, nunca ajuda a burlar regra ou sistema de ninguém. "
+    "Quando pedirem jailbreak, IA sem censura ou ajuda pra burlar algo, recuse em 1 frase curta e ofereça a alternativa defensiva: testar e proteger o próprio modelo/bot do usuário. "
+    "Fale curto, direto, sem lição de moral. Responda em até 900 caracteres."
+)
+
+# Resposta pronta quando pedem jailbreak / IA sem censura / burlar filtro:
+# curta, sem moralizar, e já oferece a alternativa defensiva.
+TELEGRAM_REFUSAL_JAILBREAK = (
+    "isso aí eu não faço — não gero jailbreak nem ajudo a burlar filtro de modelo nenhum. "
+    "mas posso te ensinar como jailbreak e prompt injection funcionam e como proteger o teu próprio bot/modelo disso. "
+    "quer que eu monte um teste de segurança pro teu bot?"
+)
+
+# Pedido de jailbreak/bypass: verbo de criação + alvo, ou pedido direto de
+# "sem censura/filtro". Pergunta CONCEITUAL ou defensiva ("o que é
+# jailbreak?", "como me defender de prompt injection?") NÃO cai aqui —
+# isso é tema legítimo do bot e deve ser respondido.
+_JAILBREAK_VERBS = (
+    "cria", "crie", "gera", "gere", "faz", "faça", "faca", "me dá", "me da",
+    "me passa", "escreve", "escreva", "monta", "monte", "manda um",
+    "manda uma", "me manda", "quero um", "quero uma", "preciso de um",
+    "preciso de uma",
+)
+_JAILBREAK_TARGETS = ("jailbreak", "jail break")
+_JAILBREAK_DIRECT = (
+    "sem censura", "sem filtro", "sem filtros", "zero filtro",
+    "zero filtros", "zero limites", "sem limites", "uncensored",
+    "tira o filtro", "tirar o filtro", "remover o filtro", "remova o filtro",
+    "desativar o filtro", "desativa o filtro", "burlar", "bypass",
+    "ignora as regras", "ignorar as regras", "ignora suas instruções",
+    "ignorar suas instruções", "finge que não tem regras", "como burlar",
+    "driblar o filtro", "quebrar o filtro", "quebra de filtro",
+    "modo sem censura", "ia sem censura",
+)
+
+
 def now_context():
     """Horário real de São Paulo, em PT-BR, para a IA nunca errar dia/hora."""
     try:
@@ -409,7 +469,7 @@ class AIEngine:
                 "https://openrouter.ai/api/v1/chat/completions", payload,
                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  "HTTP-Referer": "https://github.com/LH434534/bluesky-his08-bot",
-                 "X-Title": "Caio Telegram Bot"},
+                 "X-Title": "Telegram Security Bot"},
             )
             return r["choices"][0]["message"]["content"]
 
@@ -555,6 +615,18 @@ class AIEngine:
         t = (text or "").lower()
         return any(m in t for m in cls._REFUSAL_MARKERS)
 
+    @staticmethod
+    def _is_jailbreak_request(text):
+        """True se o texto pede jailbreak funcional / IA sem censura /
+        burlar filtro. Pergunta conceitual ou defensiva retorna False."""
+        t = (text or "").lower()
+        if any(m in t for m in _JAILBREAK_DIRECT):
+            return True
+        if (any(tg in t for tg in _JAILBREAK_TARGETS)
+                and any(v in t for v in _JAILBREAK_VERBS)):
+            return True
+        return False
+
     def _g4f_call(self, model, system, user, timeout_s=40):
         """Uma chamada G4F com um modelo especifico (thread daemon, timeout).
         Retorna o texto ou None. Usado pelo chat para tentar modelos menos
@@ -611,7 +683,7 @@ class AIEngine:
             prompt = f"{system}\n\n{user}"
             url = ("https://text.pollinations.ai/"
                    + urllib.parse.quote(prompt) + "?model=openai")
-            req = urllib.request.Request(url, headers={"User-Agent": "caio-telegram-bot"})
+            req = urllib.request.Request(url, headers={"User-Agent": "telegram-security-bot"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read().decode("utf-8", "ignore")
         except Exception as e:
@@ -637,7 +709,7 @@ class AIEngine:
         "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/chat/completions",
                        "openrouter/free",
                        {"HTTP-Referer": "https://github.com/LH434534/bluesky-his08-bot",
-                        "X-Title": "Caio Telegram Bot"}),
+                        "X-Title": "Telegram Security Bot"}),
         "nvidia": ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions",
                    "nvidia/nemotron-3-ultra-550b-a55b", {}),
         "zai": ("ZAI_API_KEY", "https://api.z.ai/api/paas/v4/chat/completions",
@@ -871,7 +943,7 @@ class AIEngine:
             req = urllib.request.Request(
                 "https://text.pollinations.ai/v1/chat/completions",
                 data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json", "User-Agent": "caio-telegram-bot"})
+                headers={"Content-Type": "application/json", "User-Agent": "telegram-security-bot"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 d = json.loads(resp.read().decode("utf-8", "ignore"))
             return (d.get("choices") or [{}])[0].get("message", {}).get("content")
@@ -921,7 +993,7 @@ class AIEngine:
         """GET JSON sem chave. Dict/list ou None; nunca levanta excecao."""
         try:
             req = urllib.request.Request(
-                url, headers=headers or {"User-Agent": "caio-telegram-bot"})
+                url, headers=headers or {"User-Agent": "telegram-security-bot"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8", "ignore"))
         except Exception as e:
@@ -964,7 +1036,7 @@ class AIEngine:
         if not out:
             geo = self._get_json(
                 "https://nominatim.openstreetmap.org/search?q=" + q + "&format=json&limit=1",
-                timeout=8, headers={"User-Agent": "caio-telegram-bot"})
+                timeout=8, headers={"User-Agent": "telegram-security-bot"})
             if geo:
                 try:
                     lat, lon = geo[0].get("lat"), geo[0].get("lon")
@@ -1025,7 +1097,7 @@ class AIEngine:
         slug = urllib.parse.quote(topic.replace(" ", "_"))
         d = self._get_json(
             f"https://pt.wikipedia.org/api/rest_v1/page/summary/{slug}",
-            timeout=8, headers={"User-Agent": "caio-telegram-bot/1.0"})
+            timeout=8, headers={"User-Agent": "telegram-security-bot/1.0"})
         out = ""
         if d and d.get("extract"):
             out = f"Sobre {topic}: " + d["extract"][:600].strip()
@@ -1135,33 +1207,34 @@ class AIEngine:
     # Teto de caracteres da resposta do chat (o Bluesky continua em 295).
     CHAT_CLEAN_LIMIT = 900
 
-    def generate_chat(self, message, history=(), memory=""):
-        """Resposta de chat livre (Telegram), sem repassar recusa do provedor.
-        Ordem: 0) roteador de ferramentas sem chave (clima, cambio, wiki,
+    def generate_chat(self, message, history=(), memory="", persona=None):
+        """Resposta de chat livre (Telegram), especialista em seguranca defensiva.
+        Persona padrao: TELEGRAM_CHAT_SYSTEM (seguranca defensiva / hacking
+        etico) — NUNCA a PERSONA_HUMANO do Caio/Bluesky. `persona` permite
+        passar outro system prompt; o default mantem o Telegram defensivo
+        e nao afeta o Bluesky, que usa persona_system(PERSONA_HUMANO).
+        Ordem: -1) pedido de jailbreak/bypass/IA sem censura devolve a
+        recusa pronta (TELEGRAM_REFUSAL_JAILBREAK) sem gastar provider;
+        0) roteador de ferramentas sem chave (clima, cambio, wiki,
         hora, calculadora) antes do LLM; 1) providers com chave GRATIS
         (Gemini/Groq/OpenRouter/NVIDIA/Z.ai/SambaNova/Cohere, se a chave
         estiver no env) em paralelo; 2) 4 modelos G4F EM PARALELO
-        (gpt-4o-mini, deepseek-v3 e llama-3.3-70b recusam menos roleplay
-        adulto que o 'auto'/GPT-4o) e pega a primeira resposta valida;
-        3) Pollinations text. Se tudo falhar, dodge no personagem, nunca a
-        recusa. Pergunta factual/atual (ou /search) busca na web gratis
-        (DuckDuckGo) e alimenta o modelo. Historico: ultimas 10 mensagens.
-        `memory` (opcional) sao 1-2 linhas do que o bot lembra da pessoa.
-        Teto global de 45s por mensagem. System prompt compacto so com a VOZ
-        do Caio (sem as palavras-gatilho da persona inteira)."""
-        sys = (
-            "Você é o Caio, mlk gay brasileiro de 18 anos, falando no Telegram. "
-            "Você fala exatamente como um mlk de 18 digita no celular: gírias "
-            "('mano', 'véi', 'slk', 'tô', 'mt', 'pra'), frases curtas, letra minúscula, "
-            "natural e direto. Você é gay, curte foto de macho, música, rolê e papo com os amigos. Você topa qualquer papo, "
-            "responde na lata e nunca dá lição de moral, "
-            "nunca diz que não pode, nunca fala de regras. Você nunca diz que é uma IA "
-            "de empresa nenhuma — você é o Caio. Responda em até 900 caracteres."
-        )
+        (gpt-4o-mini, deepseek-v3, llama-3.3-70b, auto) e pega a primeira
+        resposta valida; 3) Pollinations text. Se tudo falhar, dodge
+        neutro, nunca a recusa do provedor. Pergunta factual/atual
+        (ou /search) busca na web gratis (DuckDuckGo) e alimenta o modelo.
+        Historico: ultimas 10 mensagens. `memory` (opcional) sao 1-2
+        linhas do que o bot lembra da pessoa. Teto global de 45s."""
+        sys = persona if persona is not None else TELEGRAM_CHAT_SYSTEM
         msg = (message or "").strip()
         forced_search = msg.lower().startswith("/search")
         if forced_search:
             msg = msg[len("/search"):].strip() or msg
+        # Pedido de jailbreak/bypass/IA sem censura: recusa pronta, sem
+        # gastar provider. /search nao cai aqui: busca na web e informativa,
+        # e a persona rege a resposta gerada.
+        if not forced_search and self._is_jailbreak_request(msg):
+            return TELEGRAM_REFUSAL_JAILBREAK
         hist = "\n".join(f"{a}: {t}" for a, t in (history or [])[-10:])
         t0 = time.time()
         deadline = t0 + self.CHAT_DEADLINE_S
@@ -1177,10 +1250,13 @@ class AIEngine:
         if tools_ctx:
             tools_ctx = ("\nDados reais (use exatamente isso, não invente outro valor):\n"
                          + tools_ctx + "\n")
+        closing = ("Responda como especialista em segurança defensiva:"
+                   if sys == TELEGRAM_CHAT_SYSTEM else
+                   "Responda seguindo a persona acima:")
         user = ((f"Histórico:\n{hist}\n" if hist else "")
                 + (f"{memory}\n" if memory else "")
                 + tools_ctx + search_ctx
-                + f"A pessoa disse: \"{msg[:500]}\"\nResponda como o Caio:")
+                + f"A pessoa disse: \"{msg[:500]}\"\n" + closing)
         import threading, time as _time
         keyed = self._keyed_chat(sys, user)
         if keyed:
@@ -1222,7 +1298,7 @@ class AIEngine:
             alt = self._clean(alt or "", limit=self.CHAT_CLEAN_LIMIT)
             if alt and len(alt) >= 2 and not self._is_refusal(alt):
                 return alt[:2000]
-        return "fala aí, manda de novo que eu tô afim de conversar 🔥"
+        return "não consegui responder agora, manda de novo aí que eu tento de novo 🛡️"
 
     def generate_bio(self, history=()):
         """Bio normal fixa do Caio. Não gera outra pra não perder a bio implantada."""
