@@ -164,6 +164,13 @@ def media_context(msg):
     return None
 
 
+def _trim_history(hist, keep=20):
+    """Mantém só as últimas `keep` entradas (10 turnos) — a memória do chat
+    não cresce sem limite durante a run."""
+    if len(hist) > keep:
+        del hist[:-keep]
+
+
 def handle_message(msg):
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
@@ -190,7 +197,7 @@ def handle_message(msg):
         return
     if text.lower().startswith("/help"):
         send(chat_id,
-             "sou o Caio, IA sem censura. é só mandar mensagem que eu respondo. em grupo me marca com @minhasafadezasbot",
+             "sou o Caio, IA sem censura. é só mandar mensagem que eu respondo. /search <pergunta> busca na web. em grupo me marca com @minhasafadezasbot",
              reply_to=msg.get("message_id"))
         return
 
@@ -217,6 +224,7 @@ def handle_message(msg):
     # senao a recusa envenena o proximo turno e o modelo recusa de novo
     if not reply.startswith("fala aí, manda de novo"):
         hist.append(("Caio", reply))
+    _trim_history(hist)
     print(f"  [chat {chat_id}] {sender}: {text[:80]} -> {reply[:80]}")
     send(chat_id, reply, reply_to=msg.get("message_id"))
 
