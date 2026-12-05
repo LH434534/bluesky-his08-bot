@@ -148,7 +148,9 @@ class BskyClient:
             "identifier": self.cfg["handle"],
             "password": self.cfg["app_password"]
         }, method="POST")
-        self.jwt = r["accessJwt"]
+        self.jwt = r.get("accessJwt") or ""
+        if not self.jwt:
+            raise RuntimeError("HTTP 401: login sem accessJwt")
         self.did = r.get("did")
         doc = r.get("didDoc") or {}
         for svc in doc.get("service", []) or []:
@@ -471,8 +473,8 @@ class AntiSpamGate:
 
 
 def should_engage(text, keywords):
-    t = text.lower()
-    return any(k.lower() in t for k in keywords)
+    t = str(text or "").lower()
+    return any(str(k or "").lower() in t for k in (keywords or []))
 
 
 # ---------------------------------------------------------------- cli
