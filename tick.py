@@ -137,6 +137,8 @@ _STATE_DEFAULTS = {
     "bio_date": "", "avatar_date": "", "sched_done": {}, "last_heartbeat": "",
     "crash_seq": 0, "alert_issue_date": "", "followers_history": {},
     "proactive_rep_today": 0, "unfollows_done": 0,
+    # contadores diários de recursos com teto (comeback, DM, voz)
+    "comebacks": 0, "dms_today": 0, "voice_today": 0,
     "last_run_id": "",
     # resposta a comentários nos próprios posts
     "replies_comment": 0, "replies_comment_hour": 0, "hour_key_comment": "",
@@ -266,6 +268,9 @@ def reset_if_new_day():
         state["boosts_hour"] = 0
         state["proactive_rep_today"] = 0
         state["unfollows_done"] = 0
+        state["comebacks"] = 0
+        state["dms_today"] = 0
+        state["voice_today"] = 0
 
 
 def hour_key():
@@ -364,6 +369,13 @@ def save_state():
             code, existing = gh_api("GET", f"/repos/{REPO}/contents/state.json")
             if code != 200:
                 print(f"[state] GET remoto falhou ({code}) — mantém apenas cache local")
+                if code in (401, 403):
+                    print("[state] ERRO CRÍTICO: token GitHub inválido — state.json não será persistido")
+                    open_alert_issue("[BOT] token GitHub inválido (state 401/403)",
+                                     "save_state falhou no GET de state.json com HTTP "
+                                     f"{code}. O bot segue rodando sem persistir estado "
+                                     "(dedupe e contadores resetam a cada run). "
+                                     "Rotacione o secret GH_PAT ou troque o workflow para secrets.GITHUB_TOKEN.")
                 return
             payload = {
                 "message": "state update",
@@ -566,6 +578,7 @@ if test_only:
 
 # ------------------------------------------------------------ 0.5) heartbeat (dead-man's switch)
 state["last_heartbeat"] = datetime.now(timezone.utc).isoformat()
+state["image_generated_this_tick"] = False  # flag é por tick: nunca pode vazar de um run pro outro
 state["last_run_id"] = f"{today()}-{os.getpid()}"
 METRICS.inc("ticks")
 save_state()
@@ -749,10 +762,17 @@ def do_reply(info, text=None):
         return
     if not can_engage(info):
         return
+    if aie.AIEngine._is_self_harm(info["text"]):
+        print("  [reply] ignorado: possível autoagressão — sem resposta")
+        return
+    _use_smart = False
     if not text:
+        _use_smart = aie.AIEngine._is_hostile(info["text"]) and _comeback_allowed()
         for _ in range(4):
             try:
-                text = ai.generate_smart_reply(info["text"], history=state["reply_history"])
+                text = (ai.generate_smart_reply(info["text"], history=state["reply_history"])
+                        if _use_smart else
+                        ai.generate_reply(info["text"], history=state["reply_history"]))
                 IA_CB.record_success()
             except Exception as e:
                 print("  [erro ia]", e)
@@ -772,6 +792,8 @@ def do_reply(info, text=None):
     try:
         client.reply(text, info["uri"], info["cid"], info["uri"], info["cid"])
         mark_engaged(info, "reply")
+        if _use_smart:
+            state["comebacks"] = state.get("comebacks", 0) + 1
         state["reply_history"].append(text)
         state["reply_history"] = state["reply_history"][-40:]
         replies_done += 1
@@ -873,15 +895,22 @@ def do_comment_reply(notif, root_uri, root_cid, comment_text):
     if is_spamish({"text": comment_text}):
         print("  [coment] ignorado (spam):", comment_text[:40])
         return False
+    if aie.AIEngine._is_self_harm(comment_text):
+        print("  [coment] ignorado: possível autoagressão — sem resposta")
+        return False
     trep = state.setdefault("thread_replied", {})
     if trep.get(root_uri, 0) >= max_thread_replies:
         return False
     # texto: IA contextual ou template (nunca repetir histórico)
     text = None
+    _use_smart = False
     if ia_use:
+        _use_smart = aie.AIEngine._is_hostile(comment_text) and _comeback_allowed()
         for _ in range(3):
             try:
-                text = ai.generate_smart_reply(comment_text, history=state["reply_history"])
+                text = (ai.generate_smart_reply(comment_text, history=state["reply_history"])
+                        if _use_smart else
+                        ai.generate_reply(comment_text, history=state["reply_history"]))
                 IA_CB.record_success()
             except Exception as e:
                 print("  [erro ia]", e)
@@ -900,6 +929,8 @@ def do_comment_reply(notif, root_uri, root_cid, comment_text):
         text = random.choice(tpl)
     try:
         client.reply(text, root_uri, root_cid, n_uri, n_cid)
+        if _use_smart:
+            state["comebacks"] = state.get("comebacks", 0) + 1
         state["seen_uris"].append(n_uri)
         trep[root_uri] = trep.get(root_uri, 0) + 1
         if len(trep) > 200:
@@ -1494,6 +1525,9 @@ def safe_thread(texto, tag):
         parent_uri = (first.get("uri") or "")
         parent_cid = (first.get("cid") or "")
         for p in partes[1:]:
+            if _is_low_content(p):
+                print(f"  [thread-{tag}] trecho final sem conteúdo, descartado")
+                continue
             sleep_human(*asp.get("pause_reply", [6, 15]))
             rep = client.reply(p, parent_uri, parent_cid, parent_uri, parent_cid)
             state["post_history"].append(p)
@@ -1650,6 +1684,20 @@ def _looks_portuguese(text):
     return sum(1 for w in _PT_WORDS if w in t) >= 2
 
 
+def _comeback_allowed():
+    """Teto de comeback do config: enabled, reply_prob e max_per_day."""
+    cb = cfg.get("comeback", {}) or {}
+    if not cb.get("enabled", True):
+        return False
+    _max = cb.get("max_per_day", 20)
+    _max = 20 if _max is None else int(_max)
+    if state.get("comebacks", 0) >= _max:
+        return False
+    _prob = cb.get("reply_prob", 0.95)
+    _prob = 0.95 if _prob is None else float(_prob)
+    return random.random() < _prob
+
+
 def safe_post(texto, tag, img_prob=0.0):
     if not texto:
         return
@@ -1665,7 +1713,12 @@ def safe_post(texto, tag, img_prob=0.0):
         return
     embed = None
     voice_embed = False
-    if voice_cfg.get("enabled", True) and random.random() < voice_cfg.get("prob", 0.3):
+    _vprob = voice_cfg.get("prob", 0.3)
+    _vprob = 0.3 if _vprob is None else float(_vprob)
+    _vmax = voice_cfg.get("max_per_day", 5)
+    _vmax = 5 if _vmax is None else int(_vmax)
+    if (voice_cfg.get("enabled", True) and state.get("voice_today", 0) < _vmax
+            and random.random() < _vprob):
         try:
             import tempfile
             import tts as tts_mod
@@ -1684,7 +1737,12 @@ def safe_post(texto, tag, img_prob=0.0):
                     if blob:
                         embed = {"$type": "app.bsky.embed.video", "video": blob}
                         voice_embed = True
+                        state["voice_today"] = state.get("voice_today", 0) + 1
                         print(f"  [voz-{tag}] áudio em vídeo anexado ao post")
+                    else:
+                        print(f"  [voz-{tag}] upload de vídeo falhou — post segue sem vídeo")
+                else:
+                    print(f"  [voz-{tag}] sem vídeo (ffmpeg falhou?) — post segue sem vídeo")
         except Exception as e:
             print(f"  [erro voz-{tag}]", e)
     labels = None
@@ -1696,7 +1754,7 @@ def safe_post(texto, tag, img_prob=0.0):
         is_nude = False
         try:
             from agents.image_agent import ImageAgent
-            _res = ImageAgent(client=client, ai=ai, cfg=cfg, state=state).generate_image(texto)
+            _res = ImageAgent(client=client, ai=ai, cfg=cfg, state=state).generate_post_image(texto)
             if _res and _res.get("path") and os.path.exists(_res["path"]):
                 with open(_res["path"], "rb") as _f:
                     img_bytes = _f.read()
@@ -1753,7 +1811,7 @@ if not rate_limited and bsky_ok and not block_reason:
                 METRICS.error("ia.post")
                 IA_CB.record_failure()
         if not texto:
-            texto = "🔥 Primeiro post do bot no ar! Sigam @his08.bsky.social e fiquem ligados."
+            texto = "🔥 Primeiro post do bot no ar! Sigam @caiobbi.bsky.social e fiquem ligados."
         sleep_human(*asp.get("pause_pre_post", [60, 180]))
         safe_post(texto, "forcado", img_prob=img_prob)
 
@@ -1861,8 +1919,8 @@ if not rate_limited and bsky_ok:
     if force_avatar or (not is_night and avatar_prob > 0 and chance("avatar", avatar_prob) and state.get("avatar_date") != today()):
         seed = day_seed("avatar")
         urls = [
-            f"https://robohash.org/his08-{seed}.png?size=400x400",
-            "https://ui-avatars.com/api/?name=his08&size=400&background=1e3a5f&color=fff",
+            f"https://robohash.org/caiobbi-{seed}.png?size=400x400",
+            "https://ui-avatars.com/api/?name=caiobbi&size=400&background=1e3a5f&color=fff",
         ]
         for url in urls:
             try:
@@ -1919,7 +1977,15 @@ if OPS_ADJ:
 # Tudo dentro de try/except — se qualquer agente falhar, o tick segue normal.
 try:
     from agents.coordinator import MultiAgentCoordinator
-    _coord = MultiAgentCoordinator(client=client, ai=ai, cfg=cfg, state=state)
+    from agents.self_healing_agent import SelfHealingAgent
+    from agents.dm_agent import DMAgent
+    # Só auto-cura e DM têm efeito real no tick. Conteúdo/voz/imagem/
+    # engajamento/crescimento geravam (G4F, TTS, Pollinations) e descartavam
+    # tudo no fim do tick — quota e tempo jogados fora.
+    _coord = MultiAgentCoordinator(
+        client=client, ai=ai, cfg=cfg, state=state,
+        agents=[SelfHealingAgent(client=client, ai=ai, cfg=cfg, state=state),
+                DMAgent(client=client, ai=ai, cfg=cfg, state=state)])
     _agents_report = _coord.run_all()
     print("[agentes] relatório:", {k: (v.get("ok") if isinstance(v, dict) else v) for k, v in _agents_report.items()})
 except Exception as _agents_err:
