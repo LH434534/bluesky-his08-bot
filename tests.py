@@ -1994,6 +1994,75 @@ class TestChatSomenteUncensored(unittest.TestCase):
         finally:
             self._clear_all_keys()
 
+    def test_timeout_padrao_do_chat_e_45s(self):
+        # 15s era curto demais pro Qwen4 35B: a primeira resposta da
+        # AIMLAPI já demorou >10s até pra um 401. 45s alinha com o teto
+        # global CHAT_DEADLINE_S e com os outros timeouts do arquivo
+        # (visão 40s, transcrição 60s).
+        import ai_engine
+        import inspect
+        self.assertEqual(
+            inspect.signature(ai_engine.AIEngine._keyed_call)
+            .parameters["timeout_s"].default, 45)
+        self.assertEqual(
+            inspect.signature(ai_engine.AIEngine._keyed_chat)
+            .parameters["timeout_s"].default, 45)
+
+    def test_falha_aimlapi_registra_ultimo_erro_sem_a_chave(self):
+        # O erro exato (ex.: HTTPError 401) fica guardado pra aparecer
+        # no /status — mas nunca pode conter a chave.
+        import ai_engine
+        import urllib.error
+        self._clear_all_keys()
+        os.environ["AI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            self.assertIsNone(eng._last_aimlapi_error)
+
+            def boom(url, payload, headers, timeout=40):
+                raise urllib.error.HTTPError(
+                    url, 401, "Unauthorized", {}, None)
+
+            eng._post_json = boom
+            out = eng.generate_chat("oi mano")
+            self.assertEqual(out, ai_engine.CHAT_UNAVAILABLE)
+            err = eng._last_aimlapi_error or ""
+            self.assertIn("HTTPError", err)
+            self.assertIn("401", err)
+            self.assertNotIn("fake-key", err)
+        finally:
+            self._clear_all_keys()
+
+    def test_sucesso_limpa_ultimo_erro(self):
+        import ai_engine
+        self._clear_all_keys()
+        os.environ["AI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            eng._last_aimlapi_error = "HTTPError: HTTP Error 401: Unauthorized"
+            eng._post_json = lambda url, payload, headers, timeout=40: {
+                "choices": [{"message": {"content": "resposta aimlapi"}}]}
+            out = eng.generate_chat("oi mano")
+            self.assertEqual(out, "resposta aimlapi")
+            self.assertIsNone(eng._last_aimlapi_error)
+        finally:
+            self._clear_all_keys()
+
+    def test_status_mostra_ultimo_erro_da_ia(self):
+        import ai_engine as aie
+        import telegram_bot as tb
+        eng = aie.AIEngine()
+        old_ai = tb.ai
+        try:
+            tb.ai = eng
+            self.assertNotIn("último erro", tb.status_text())
+            eng._last_aimlapi_error = "HTTPError: HTTP Error 401: Unauthorized"
+            self.assertIn("último erro da IA: HTTPError: HTTP Error 401",
+                          tb.status_text())
+            self.assertNotIn("fake-key", tb.status_text())
+        finally:
+            tb.ai = old_ai
+
     def test_generate_chat_falha_nao_entra_no_historico_e_gate_segura(self):
         import ai_engine as aie
         os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
