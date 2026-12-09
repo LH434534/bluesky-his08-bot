@@ -598,10 +598,17 @@ class AIEngine:
     # Env opcional p/ trocar o modelo do provider do chat.
     _OPENAI_COMPAT_MODEL_ENV = {"aimlapi": "AI_MODEL"}
 
-    def _keyed_call(self, provider, system, user, timeout_s=15):
+    # Último erro da AIMLAPI (tipo + mensagem, NUNCA a chave): pra
+    # diagnosticar pelo /status quando o chat devolve CHAT_UNAVAILABLE.
+    _last_aimlapi_error = None
+
+    def _keyed_call(self, provider, system, user, timeout_s=45):
         """Uma chamada no ÚNICO provider do chat (AIMLAPI Qwen4
         Uncensored). Qualquer outro provider retorna None: ele não
-        existe mais no caminho do chat. Texto ou None."""
+        existe mais no caminho do chat. Texto ou None. Timeout de 45s:
+        o modelo tem 35B e a primeira resposta pode demorar — 15s era
+        curto demais e matava chamadas válidas. Em caso de erro, guarda
+        só o tipo/mensagem em _last_aimlapi_error (nunca a chave)."""
         if provider != "aimlapi":
             return None
         try:
@@ -617,12 +624,14 @@ class AIEngine:
                                 {"Authorization": f"Bearer {key}",
                                  "Content-Type": "application/json"},
                                 timeout=timeout_s)
+            self._last_aimlapi_error = None
             return r["choices"][0]["message"]["content"]
         except Exception as e:
+            self._last_aimlapi_error = f"{type(e).__name__}: {str(e)[:120]}"
             print(f"  [ia] aimlapi falhou:", type(e).__name__, str(e)[:100])
         return None
 
-    def _keyed_chat(self, system, user, timeout_s=15):
+    def _keyed_chat(self, system, user, timeout_s=45):
         """Tenta o ÚNICO provider do chat (AIMLAPI Qwen4 Uncensored).
         None se a chave não estiver no env ou se a chamada falhar —
         não há fallback pra nenhum outro provider."""
@@ -1110,7 +1119,7 @@ class AIEngine:
 
     # Teto global de latencia do chat (legado: o pior caso antigo somava
     # ~107s com keyed + G4F + Pollinations). Hoje o chat só chama a
-    # AIMLAPI (timeout 15s no _keyed_chat); o teto fica como guarda.
+    # AIMLAPI (timeout 45s no _keyed_chat); o teto fica como guarda.
     CHAT_DEADLINE_S = 45
     # Teto de caracteres da resposta do chat (o Bluesky continua em 295).
     CHAT_CLEAN_LIMIT = 900
