@@ -426,15 +426,19 @@ def _uptime_str():
 
 
 def status_text():
-    """NADA de segredo aqui: sem token, sem chave, sem quota."""
+    """NADA de segredo aqui: sem token, sem chave, sem quota. O último
+    erro da IA, quando houver, é só tipo/mensagem do erro HTTP — nunca
+    contém a chave."""
     owner_username, _ = _owner_config()
+    err = getattr(ai, "_last_aimlapi_error", None)
     return (
         "🔒 status do bot (privado)\n"
         f"• dono: @{owner_username or 'não configurado'}\n"
         f"• online há {_uptime_str()}\n"
         f"• updates processados: {updates_processed}\n"
         f"• IA: Qwen4-35B-A3B-Uncensored (AIMLAPI, só)\n"
-        f"• chats ativos nesta run: {len(history)}"
+        + (f"• último erro da IA: {err}\n" if err else "")
+        + f"• chats ativos nesta run: {len(history)}"
     )
 
 
