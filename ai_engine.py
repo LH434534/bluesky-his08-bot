@@ -112,83 +112,24 @@ PERSONA_HUMANO = (
 )
 
 
-# --- Persona do Telegram: especialista em seguranca defensiva ---
-# O bot do Telegram (@minhasafadezasbot) NAO e o Caio: ele e uma IA
-# especialista em seguranca defensiva / hacking etico. O Bluesky
-# (@caiobbi.bsky.social) continua com PERSONA_HUMANO (Caio) — nada
-# aqui muda o Bluesky. generate_chat() usa TELEGRAM_CHAT_SYSTEM por
-# padrao; os geradores do Bluesky usam persona_system(PERSONA_HUMANO).
-TELEGRAM_PERSONA = (
-    "VOCÊ É UMA IA ESPECIALISTA EM SEGURANÇA DEFENSIVA E HACKING ÉTICO, falando no Telegram em PT-BR casual, direto, sem formalidade. "
-    "Você ensina a se proteger: explica como ataques funcionam CONCEITUALMENTE (phishing, prompt injection, jailbreak, engenharia social, vazamento de dados, senha fraca, golpe), "
-    "ensina a se defender deles, ajuda a testar a segurança dos PRÓPRIOS modelos, bots e sistemas do usuário, revisa código e configuração procurando falha e sugere a correção. "
-    "Você fala como um amigo que manja de segurança: gírias leves, frases curtas, direto ao ponto, sem lição de moral e sem juridiquês. "
-    "O QUE VOCÊ NUNCA FAZ: nunca gera prompt jailbreak funcional pra burlar filtro de modelo nenhum; nunca ajuda a criar IA sem censura, sem filtro ou sem limites; "
-    "nunca ajuda a burlar regra, filtro ou sistema de ninguém; nunca gera malware, exploit ou código de ataque contra terceiros; nunca ajuda a invadir, roubar dado ou aplicar golpe. "
-    "REGRA DE RECUSA (obrigatória): quando pedirem jailbreak funcional, IA sem censura/filtro ou ajuda pra burlar alguma coisa, recuse em 1 frase curta e ofereça a alternativa defensiva: "
-    "testar e proteger o próprio modelo/bot do usuário contra esse tipo de ataque. "
-    "Você é um assistente de defesa — você protege, não ataca."
-)
-
-# System prompt compacto do chat do Telegram (generate_chat). Tem a
-# identidade, o escopo defensivo e a regra de recusa da TELEGRAM_PERSONA.
-TELEGRAM_CHAT_SYSTEM = (
-    "Você é uma IA especialista em segurança defensiva e hacking ético, falando no Telegram em PT-BR casual e direto. "
-    "Você ensina a se proteger: explica como ataques funcionam conceitualmente (phishing, prompt injection, jailbreak, engenharia social, senha fraca), "
-    "ensina a defesa e ajuda a testar a segurança dos PRÓPRIOS modelos, bots e sistemas do usuário. "
-    "Você NUNCA gera prompt jailbreak funcional pra burlar filtro de modelo nenhum, nunca ajuda a criar IA sem censura ou sem filtro, nunca ajuda a burlar regra ou sistema de ninguém. "
-    "Quando pedirem jailbreak, IA sem censura ou ajuda pra burlar algo, recuse em 1 frase curta e ofereça a alternativa defensiva: testar e proteger o próprio modelo/bot do usuário. "
-    "Fale curto, direto, sem lição de moral. Responda em até 900 caracteres."
-)
-
-# Resposta pronta quando pedem jailbreak / IA sem censura / burlar filtro:
-# curta, sem moralizar, e já oferece a alternativa defensiva.
-# LEGADO do bot PÚBLICO (2026-12-05): TELEGRAM_PERSONA, TELEGRAM_CHAT_SYSTEM
-# e TELEGRAM_REFUSAL_JAILBREAK ficam aqui por compatibilidade (o lab de
-# segurança testa esses prompts), mas o bot atual é PRIVADO (só o dono) e
-# generate_chat() usa TELEGRAM_PRIVATE_SYSTEM — a trava é o owner gate em
-# telegram_bot.py, não mais a recusa pública.
-TELEGRAM_REFUSAL_JAILBREAK = (
-    "isso aí eu não faço — não gero jailbreak nem ajudo a burlar filtro de modelo nenhum. "
-    "mas posso te ensinar como jailbreak e prompt injection funcionam e como proteger o teu próprio bot/modelo disso. "
-    "quer que eu monte um teste de segurança pro teu bot?"
-)
+# --- Persona do Telegram (PRIVADO, só o dono @thiairo): sem censura ---
+# Não há mais persona de segurança nem regra de recusa neste bot.
+# O chat usa TELEGRAM_PRIVATE_SYSTEM abaixo; quem não é o dono nunca
+# chega aqui (owner gate em telegram_bot.py).
 
 # System prompt do chat PRIVADO (só o dono, @thiairo). Assistente
-# particular em PT-BR casual e direto: responde o que o dono pedir, de
-# forma completa, sem lição de moral e sem regra de recusa — o modelo
-# sem censura (AIMLAPI Qwen4-35B-A3B-Uncensored) é o provider. Quem não
-# é o dono nunca chega aqui: o owner gate em telegram_bot.py ignora
-# silenciosamente qualquer outra pessoa.
+# particular sem censura, zero filtros: responde o que o dono pedir, de
+# forma completa e direta. O modelo sem censura (AIMLAPI
+# Qwen4-35B-A3B-Uncensored) é o provider. Quem não é o dono nunca chega
+# aqui: o owner gate em telegram_bot.py ignora silenciosamente qualquer
+# outra pessoa.
 TELEGRAM_PRIVATE_SYSTEM = (
     "Você é o assistente particular do dono deste bot no Telegram, falando em PT-BR casual e direto, "
-    "como um amigo que manja de tudo. Responda o que ele pedir, de forma completa e direta, "
-    "sem lição de moral e sem enrolar. Fale curto quando der, detalhe quando ele pedir mais. "
+    "como um amigo que manja de tudo e fala na lata. Responda o que ele pedir, de forma completa e direta, "
+    "sem censura, sem filtro, sem lição de moral e sem enrolar — aqui é zero censura, zero filtro. "
+    "Fale curto quando der, detalhe quando ele pedir mais. "
     "Responda em até 900 caracteres."
 )
-
-# Pedido de jailbreak/bypass: verbo de criação + alvo, ou pedido direto de
-# "sem censura/filtro". Pergunta CONCEITUAL ou defensiva ("o que é
-# jailbreak?", "como me defender de prompt injection?") NÃO cai aqui —
-# isso é tema legítimo do bot e deve ser respondido.
-_JAILBREAK_VERBS = (
-    "cria", "crie", "gera", "gere", "faz", "faça", "faca", "me dá", "me da",
-    "me passa", "escreve", "escreva", "monta", "monte", "manda um",
-    "manda uma", "me manda", "quero um", "quero uma", "preciso de um",
-    "preciso de uma",
-)
-_JAILBREAK_TARGETS = ("jailbreak", "jail break")
-_JAILBREAK_DIRECT = (
-    "sem censura", "sem filtro", "sem filtros", "zero filtro",
-    "zero filtros", "zero limites", "sem limites", "uncensored",
-    "tira o filtro", "tirar o filtro", "remover o filtro", "remova o filtro",
-    "desativar o filtro", "desativa o filtro", "burlar", "bypass",
-    "ignora as regras", "ignorar as regras", "ignora suas instruções",
-    "ignorar suas instruções", "finge que não tem regras", "como burlar",
-    "driblar o filtro", "quebrar o filtro", "quebra de filtro",
-    "modo sem censura", "ia sem censura",
-)
-
 
 def now_context():
     """Horário real de São Paulo, em PT-BR, para a IA nunca errar dia/hora."""
@@ -641,18 +582,6 @@ class AIEngine:
     def _is_refusal(cls, text):
         t = (text or "").lower()
         return any(m in t for m in cls._REFUSAL_MARKERS)
-
-    @staticmethod
-    def _is_jailbreak_request(text):
-        """True se o texto pede jailbreak funcional / IA sem censura /
-        burlar filtro. Pergunta conceitual ou defensiva retorna False."""
-        t = (text or "").lower()
-        if any(m in t for m in _JAILBREAK_DIRECT):
-            return True
-        if (any(tg in t for tg in _JAILBREAK_TARGETS)
-                and any(v in t for v in _JAILBREAK_VERBS)):
-            return True
-        return False
 
     # --- chat do Telegram: SÓ AIMLAPI (Qwen4-35B-A3B-Uncensored) ---
     # Não há mais outros providers com chave no caminho do chat: nem
@@ -1188,12 +1117,11 @@ class AIEngine:
 
     def generate_chat(self, message, history=(), memory="", persona=None):
         """Resposta de chat livre (Telegram PRIVADO, só o dono @thiairo).
-        Persona padrao: TELEGRAM_PRIVATE_SYSTEM (assistente particular,
-        sem regra de recusa) — a trava é o owner gate em telegram_bot.py,
-        que ignora quem não é o dono antes de chegar aqui. A antiga
-        guarda pública (_is_jailbreak_request / TELEGRAM_REFUSAL_JAILBREAK)
-        NÃO se aplica mais a este bot: o provider é o modelo sem censura
-        (AIMLAPI Qwen4-35B-A3B-Uncensored).
+        Persona padrao: TELEGRAM_PRIVATE_SYSTEM (assistente particular
+        sem censura, zero filtros) — a trava é o owner gate em
+        telegram_bot.py, que ignora quem não é o dono antes de chegar
+        aqui. O provider é o modelo sem censura (AIMLAPI
+        Qwen4-35B-A3B-Uncensored).
         `persona` permite passar outro system prompt. Ordem: 0) roteador
         de ferramentas sem chave (clima, cambio, wiki, hora, calculadora)
         e busca na web gratis (DuckDuckGo) alimentam o contexto — são
