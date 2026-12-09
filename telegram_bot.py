@@ -357,11 +357,12 @@ COMMANDS = [
 
 START_TEXT = (
     "🔒 e aí, eu sou o teu bot privado, @thiairo — só tu fala comigo aqui. "
-    "pode perguntar, pedir, falar do que tu quiser, manda aí."
+    "aqui é sem censura, sem filtro: pode perguntar, pedir, falar do que tu quiser, manda aí."
 )
 
 HELP_TEXT = (
-    "🔒 ajuda — bot privado (só o dono, @thiairo)\n\n"
+    "🔒 ajuda — bot privado (só o dono, @thiairo)\n"
+    "IA: Qwen4 sem censura, zero filtros.\n\n"
     "comandos:\n"
     "/start — começar\n"
     "/help — esta ajuda\n"
