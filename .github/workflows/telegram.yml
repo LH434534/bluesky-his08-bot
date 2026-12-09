@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # g4f continua instalado porque a VISÃO (describe_image) usa G4F
+      # e o image_url/Pollinations gera imagens — visão/imagem não são
+      # chat e não foram removidas. O chat não usa mais G4F.
       - name: Instalar dependências de IA
         run: pip install -U g4f pillow --quiet || pip install -U pillow --quiet || echo "sem pacote gratuito, segue fallback"
 
@@ -34,28 +37,23 @@ jobs:
           TZ: "America/Sao_Paulo"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TG_RUN_MINUTES: "110"
-          G4F: "1"
           # Bot PRIVADO: só o dono (@thiairo) é respondido. Secret
           # ausente vira string vazia e o gate fica aberto pra não
           # quebrar o bot antes do secret chegar.
           TELEGRAM_OWNER_USERNAME: ${{ secrets.TELEGRAM_OWNER_USERNAME }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           # Qwen4-35B-A3B-Uncensored via AIMLAPI (API hospedada, sem
-          # arquivo GGUF). Sem AI_API_KEY, o bot cai pro G4F +
-          # Pollinations como antes. AI_API_URL/AI_MODEL vazios usam
-          # o padrão do código (AIMLAPI + aimlapi/qwen4-35b-a3b-uncensored).
+          # arquivo GGUF) — ÚNICO provider do chat. Sem AI_API_KEY, o
+          # bot avisa que o modelo tá indisponível em vez de responder
+          # com outro modelo. AI_API_URL/AI_MODEL vazios usam o padrão
+          # do código (AIMLAPI + aimlapi/qwen4-35b-a3b-uncensored).
+          # Providers antigos (G4F, Gemini, Groq, OpenRouter, NVIDIA,
+          # Z.ai, SambaNova, Cohere) foram removidos do caminho do chat
+          # e não são mais passados aqui. A transcrição de voz (Groq
+          # Whisper) fica desligada sem GROQ_API_KEY.
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_API_URL: ${{ secrets.AI_API_URL }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
-          # Providers com chave GRATUITA (opcional, sem cartao): secret
-          # ausente vira string vazia e o _keyed_chat ignora o provider.
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
-          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: python3 telegram_bot.py
 
       # Persiste as preferências/memória do bot (telegram_state.json, só
