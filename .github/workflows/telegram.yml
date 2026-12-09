@@ -29,12 +29,24 @@ jobs:
       - name: Instalar ffmpeg (frame de vídeo/GIF)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg || echo "sem ffmpeg, segue com thumb"
 
-      - name: Rodar bot do Telegram (segurança defensiva)
+      - name: Rodar bot do Telegram (privado, só o dono)
         env:
           TZ: "America/Sao_Paulo"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TG_RUN_MINUTES: "110"
           G4F: "1"
+          # Bot PRIVADO: só o dono (@thiairo) é respondido. Secret
+          # ausente vira string vazia e o gate fica aberto pra não
+          # quebrar o bot antes do secret chegar.
+          TELEGRAM_OWNER_USERNAME: ${{ secrets.TELEGRAM_OWNER_USERNAME }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          # Qwen4-35B-A3B-Uncensored via AIMLAPI (API hospedada, sem
+          # arquivo GGUF). Sem AI_API_KEY, o bot cai pro G4F +
+          # Pollinations como antes. AI_API_URL/AI_MODEL vazios usam
+          # o padrão do código (AIMLAPI + aimlapi/qwen4-35b-a3b-uncensored).
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_API_URL: ${{ secrets.AI_API_URL }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
           # Providers com chave GRATUITA (opcional, sem cartao): secret
           # ausente vira string vazia e o _keyed_chat ignora o provider.
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
