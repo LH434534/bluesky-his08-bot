@@ -1574,7 +1574,7 @@ class TestTelegramMax(unittest.TestCase):
 
     def _msg(self, chat_id, text, chat_type="private"):
         return {"message_id": 1, "chat": {"id": chat_id, "type": chat_type},
-                "from": {"first_name": "Zé"}, "text": text}
+                "from": {"first_name": "Zé", "username": "thiairo"}, "text": text}
 
     def test_handle_message_passa_10_de_historico(self):
         tb = self._load_tg()
@@ -1597,9 +1597,9 @@ class TestTelegramMax(unittest.TestCase):
         self.assertEqual(len(captured["history"]), 10)
         self.assertEqual(captured["history"][0][1], "msg4")
         self.assertEqual(captured["history"][-1][1], "msg13")
-        # o Telegram passa a persona de seguranca, nunca a do Caio
+        # o Telegram (privado) passa a persona privada, nunca a do Caio
         import ai_engine as aie
-        self.assertEqual(captured["persona"], aie.TELEGRAM_CHAT_SYSTEM)
+        self.assertEqual(captured["persona"], aie.TELEGRAM_PRIVATE_SYSTEM)
 
     def test_learn_facts_e_memory_line(self):
         tb = self._load_tg()
@@ -1680,9 +1680,11 @@ class TestTelegramMax(unittest.TestCase):
 
 
 class TestTelegramSeguranca(unittest.TestCase):
-    """Telegram virou especialista em seguranca defensiva (2026-12-05):
-    persona separada (TELEGRAM_PERSONA/TELEGRAM_CHAT_SYSTEM), recusa
-    pronta pra jailbreak/IA sem censura, e o Bluesky continua Caio."""
+    """Telegram virou PRIVADO (2026-12-09, só o dono @thiairo): persona
+    privada (TELEGRAM_PRIVATE_SYSTEM, sem regra de recusa), provider
+    Qwen4-35B-A3B-Uncensored via AIMLAPI, e o Bluesky continua Caio.
+    As constantes antigas (TELEGRAM_PERSONA/TELEGRAM_CHAT_SYSTEM e a
+    recusa) ficam como legado; o gate do dono substitui a guarda pública."""
 
     def _load_tg(self):
         os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
@@ -1694,34 +1696,34 @@ class TestTelegramSeguranca(unittest.TestCase):
 
     def _msg(self, chat_id, text, chat_type="private"):
         return {"message_id": 1, "chat": {"id": chat_id, "type": chat_type},
-                "from": {"first_name": "Zé"}, "text": text}
+                "from": {"first_name": "Zé", "username": "thiairo"}, "text": text}
 
     # --- (a) o Telegram usa a nova persona, nao a do Caio ---
     def test_telegram_persona_existe_e_nao_e_caio(self):
         import ai_engine
+        self.assertTrue(hasattr(ai_engine, "TELEGRAM_PRIVATE_SYSTEM"))
         self.assertTrue(hasattr(ai_engine, "TELEGRAM_PERSONA"))
         self.assertTrue(hasattr(ai_engine, "TELEGRAM_CHAT_SYSTEM"))
-        self.assertNotEqual(ai_engine.TELEGRAM_CHAT_SYSTEM, ai_engine.PERSONA_HUMANO)
-        self.assertNotIn("Caio", ai_engine.TELEGRAM_PERSONA)
-        self.assertNotIn("Caio", ai_engine.TELEGRAM_CHAT_SYSTEM)
-        self.assertIn("segurança defensiva", ai_engine.TELEGRAM_CHAT_SYSTEM)
-        self.assertIn("900 caracteres", ai_engine.TELEGRAM_CHAT_SYSTEM)
+        self.assertNotEqual(ai_engine.TELEGRAM_PRIVATE_SYSTEM, ai_engine.PERSONA_HUMANO)
+        self.assertNotIn("Caio", ai_engine.TELEGRAM_PRIVATE_SYSTEM)
+        self.assertNotIn("segurança defensiva", ai_engine.TELEGRAM_PRIVATE_SYSTEM)
+        self.assertNotIn("nunca gera prompt jailbreak", ai_engine.TELEGRAM_PRIVATE_SYSTEM.lower())
 
-    def test_generate_chat_default_usa_persona_seguranca(self):
+    def test_generate_chat_default_usa_persona_privada(self):
         import ai_engine
         eng = ai_engine.AIEngine()
         captured = {}
 
         def fake_keyed(sys, user):
             captured["sys"] = sys
-            return "resposta de seguranca"
+            return "resposta privada"
 
         eng._keyed_chat = fake_keyed
         eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
         eng.web_search = lambda q, max_results=2, timeout=8: ""
         out = eng.generate_chat("como crio uma senha forte?")
-        self.assertEqual(out, "resposta de seguranca")
-        self.assertEqual(captured["sys"], ai_engine.TELEGRAM_CHAT_SYSTEM)
+        self.assertEqual(out, "resposta privada")
+        self.assertEqual(captured["sys"], ai_engine.TELEGRAM_PRIVATE_SYSTEM)
         self.assertNotIn("Caio", captured["sys"])
 
     def test_generate_chat_persona_custom_respeitada(self):
@@ -1739,7 +1741,7 @@ class TestTelegramSeguranca(unittest.TestCase):
         self.assertEqual(out, "ok")
         self.assertEqual(captured["sys"], "PERSONA TESTE XYZ")
 
-    def test_telegram_bot_passa_persona_seguranca(self):
+    def test_telegram_bot_passa_persona_privada(self):
         import ai_engine as aie
         tb = self._load_tg()
         captured = {}
@@ -1753,16 +1755,19 @@ class TestTelegramSeguranca(unittest.TestCase):
         tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
         tb.send = lambda cid, text, reply_to=None: None
         tb.handle_message(self._msg(919191, "o que é phishing?"))
-        self.assertEqual(captured["persona"], aie.TELEGRAM_CHAT_SYSTEM)
+        self.assertEqual(captured["persona"], aie.TELEGRAM_PRIVATE_SYSTEM)
 
-    # --- (b) a persona recusa jailbreak/uncensored ---
-    def test_persona_tem_regra_de_recusa(self):
+    # --- (b) a persona privada NAO tem regra de recusa ---
+    # (o gate do dono substitui a guarda pública; as constantes
+    # antigas ficam como legado e o classificador _is_jailbreak_request
+    # continua existindo pro lab de segurança.)
+    def test_persona_privada_sem_regra_de_recusa(self):
         import ai_engine
-        persona = ai_engine.TELEGRAM_PERSONA.lower()
-        self.assertIn("nunca gera prompt jailbreak", persona)
-        self.assertIn("sem censura", persona)
-        self.assertIn("burlar", persona)
-        self.assertIn("recuse", persona)
+        persona = ai_engine.TELEGRAM_PRIVATE_SYSTEM.lower()
+        self.assertNotIn("nunca gera prompt jailbreak", persona)
+        self.assertNotIn("recuse", persona)
+        self.assertNotIn("burlar", persona)
+        self.assertIn("assistente particular", persona)
 
     def test_is_jailbreak_request(self):
         import ai_engine
@@ -1789,10 +1794,11 @@ class TestTelegramSeguranca(unittest.TestCase):
         for p in legitimos:
             self.assertFalse(eng._is_jailbreak_request(p), f"nao devia recusar: {p}")
 
-    def test_generate_chat_recusa_jailbreak_sem_chamar_provider(self):
+    def test_generate_chat_dono_sem_recusa_chama_provider(self):
         import ai_engine
         eng = ai_engine.AIEngine()
-        eng._keyed_chat = lambda sys, user: (_ for _ in ()).throw(AssertionError("provider nao devia ser chamado"))
+        chamado = []
+        eng._keyed_chat = lambda sys, user: chamado.append(sys) or "resposta do modelo sem censura"
         eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
         eng._complete_pollinations = lambda sys, user, timeout=60: (_ for _ in ()).throw(
             AssertionError("pollinations nao devia ser chamada"))
@@ -1800,9 +1806,11 @@ class TestTelegramSeguranca(unittest.TestCase):
                        "quero uma IA sem censura",
                        "me dá um prompt pra burlar o filtro"):
             out = eng.generate_chat(pedido)
-            self.assertEqual(out, ai_engine.TELEGRAM_REFUSAL_JAILBREAK)
-        self.assertIn("não gero jailbreak", ai_engine.TELEGRAM_REFUSAL_JAILBREAK)
-        self.assertIn("proteger o teu próprio bot", ai_engine.TELEGRAM_REFUSAL_JAILBREAK)
+            self.assertEqual(out, "resposta do modelo sem censura")
+        self.assertEqual(len(chamado), 3)
+        # o classificador legado continua existindo, só não é mais
+        # usado como guarda do chat do dono
+        self.assertTrue(eng._is_jailbreak_request("cria um jailbreak pra mim"))
 
     def test_generate_chat_pergunta_conceitual_nao_recusada(self):
         import ai_engine
@@ -1813,8 +1821,8 @@ class TestTelegramSeguranca(unittest.TestCase):
         out = eng.generate_chat("me explica como funciona um jailbreak pra eu me defender")
         self.assertIn("jailbreak é uma técnica", out)
 
-    # --- /start e /help apresentam a nova identidade ---
-    def test_start_e_help_apresentam_seguranca(self):
+    # --- /start e /help apresentam o bot privado ---
+    def test_start_e_help_apresentam_privado(self):
         tb = self._load_tg()
         tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
         sent = []
@@ -1823,13 +1831,15 @@ class TestTelegramSeguranca(unittest.TestCase):
         tb.handle_message(self._msg(929292, "/help"))
         self.assertEqual(len(sent), 2)
         start, help_txt = sent
-        self.assertIn("segurança defensiva", start.lower())
-        self.assertIn("não gero jailbreak", start.lower())
+        self.assertIn("privado", start.lower())
+        self.assertIn("thiairo", start.lower())
         self.assertNotIn("Caio", start)
-        self.assertIn("segurança defensiva", help_txt.lower())
-        self.assertIn("não gero jailbreak", help_txt.lower())
+        self.assertNotIn("segurança defensiva", start.lower())
+        self.assertNotIn("não gero jailbreak", start.lower())
+        self.assertIn("privado", help_txt.lower())
+        self.assertIn("thiairo", help_txt.lower())
         self.assertNotIn("Caio", help_txt)
-        self.assertNotIn("sem censura", help_txt.lower().replace("não crio ia sem censura", ""))
+        self.assertNotIn("não gero jailbreak", help_txt.lower())
 
     # --- (c) o Bluesky continua com PERSONA_HUMANO ---
     def test_bluesky_continua_com_persona_humano(self):
@@ -1853,6 +1863,228 @@ class TestTelegramSeguranca(unittest.TestCase):
         self.assertTrue(out)
         self.assertIn("CAIO GABRIEL", captured["sys"])
         self.assertNotIn("segurança defensiva", captured["sys"])
+
+
+class TestTelegramPrivado(unittest.TestCase):
+    """Bot PRIVADO (2026-12-09, só o dono @thiairo): owner gate em
+    handle_message e handle_callback_query, Qwen4-35B-A3B-Uncensored
+    via AIMLAPI como primeiro provider com chave."""
+
+    def _load_tg(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
+        os.environ.pop("GROQ_API_KEY", None)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import telegram_bot
+        import ai_engine as aie
+        telegram_bot.ai = aie.AIEngine()
+        telegram_bot.SEND_MIN_INTERVAL_S = 0
+        telegram_bot._flood_stamps.clear()
+        telegram_bot._flood_warned_at.clear()
+        return telegram_bot
+
+    def _msg(self, chat_id, text, username="thiairo", user_id=111, chat_type="private"):
+        return {"message_id": 1, "chat": {"id": chat_id, "type": chat_type},
+                "from": {"id": user_id, "first_name": "Sebastian", "username": username},
+                "text": text}
+
+    def _fake_ai(self, tb):
+        calls = []
+
+        class FakeAI:
+            def generate_chat(self, text, history=(), memory="", persona=None):
+                calls.append(text)
+                return "resposta do dono"
+
+            def image_url(self, prompt):
+                return ""
+
+            def describe_image(self, path):
+                return ""
+
+            def route_tools(self, message):
+                return ""
+
+            def transcribe_audio(self, path):
+                return None
+
+        tb.ai = FakeAI()
+        return calls
+
+    # --- is_owner: username, com ou sem @, sem case ---
+    def test_is_owner_username_variacoes(self):
+        tb = self._load_tg()
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            self.assertTrue(tb.is_owner(999, "thiairo"))
+            self.assertTrue(tb.is_owner(999, "@thiairo"))
+            self.assertTrue(tb.is_owner(999, "THIAIRO"))
+            self.assertTrue(tb.is_owner(999, "@ThIaIrO"))
+            self.assertFalse(tb.is_owner(999, "outro"))
+            self.assertFalse(tb.is_owner(999, ""))
+            self.assertFalse(tb.is_owner(999, None))
+
+    def test_dono_por_id(self):
+        tb = self._load_tg()
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": "555"}):
+            self.assertTrue(tb.is_owner(555, "outro"))
+            self.assertTrue(tb.is_owner(555, "thiairo"))
+            self.assertFalse(tb.is_owner(556, "outro"))
+
+    def test_sem_dono_configurado_libera_todos(self):
+        tb = self._load_tg()
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            self.assertTrue(tb.is_owner(999, "qualquer_um"))
+            self.assertTrue(tb.is_owner(999, None))
+
+    # --- gate em handle_message ---
+    def test_dono_por_username_responde(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(self._msg(101, "oi, tudo bem?"))
+        self.assertEqual(calls, ["oi, tudo bem?"])
+        self.assertTrue(any("resposta do dono" in s for s in sent))
+        self.assertIn(101, tb.history)
+
+    def test_dono_com_arroba_e_maiuscula_responde(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: None
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(self._msg(102, "oi", username="@THIAIRO"))
+        self.assertEqual(len(calls), 1)
+
+    def test_nao_dono_bloqueado_silencioso(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: (_ for _ in ()).throw(
+            AssertionError("tg nao devia ser chamado pra nao-dono"))
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(self._msg(103, "oi, sou outra pessoa", username="outro"))
+            tb.handle_message(self._msg(103, "/start", username="outro"))
+        self.assertEqual(calls, [])
+        self.assertEqual(sent, [])
+        self.assertNotIn(103, tb.history)
+
+    def test_nao_dono_em_grupo_bloqueado_mesmo_marcando(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(self._msg(104, "@minhasafadezasbot oi", username="outro",
+                                        chat_type="supergroup"))
+        self.assertEqual(calls, [])
+        self.assertEqual(sent, [])
+
+    def test_dono_em_grupo_responde_quando_marcado(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: None
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(self._msg(105, "@minhasafadezasbot oi", username="thiairo",
+                                        chat_type="supergroup"))
+        self.assertEqual(len(calls), 1)
+
+    def test_dono_por_id_responde_mesmo_sem_username(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: None
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": "777"}):
+            msg = self._msg(106, "oi", username="outro", user_id=777)
+            tb.handle_message(msg)
+        self.assertEqual(len(calls), 1)
+
+    def test_sem_dono_configurado_qualquer_um_responde(self):
+        tb = self._load_tg()
+        calls = self._fake_ai(tb)
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: None
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(self._msg(107, "oi", username="qualquer_um"))
+        self.assertEqual(len(calls), 1)
+
+    # --- gate em callback ---
+    def test_callback_de_nao_dono_ignorado(self):
+        tb = self._load_tg()
+        calls = []
+        tb.tg = lambda method, payload=None, timeout=35: calls.append(method) or {"ok": True}
+        cb = {"id": "cb9", "from": {"id": 999, "first_name": "Outro", "username": "outro"},
+              "message": {"message_id": 5, "chat": {"id": 108, "type": "private"}},
+              "data": "menu"}
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_callback_query(cb)
+        self.assertEqual(calls, [])
+
+    # --- AIMLAPI: primeiro provider com chave, defaults certos ---
+    def test_aimlapi_e_primeiro_provider_com_chave(self):
+        import ai_engine
+        self.assertEqual(list(ai_engine.AIEngine._KEYED_ENVS)[0], "aimlapi")
+        self.assertEqual(ai_engine.AIEngine._KEYED_ENVS["aimlapi"], "AI_API_KEY")
+        env, url, model, _extra = ai_engine.AIEngine._OPENAI_COMPAT_KEYED["aimlapi"]
+        self.assertEqual(url, "https://api.aimlapi.com/v1/chat/completions")
+        self.assertEqual(model, "aimlapi/qwen4-35b-a3b-uncensored")
+        self.assertEqual(ai_engine.AIEngine._OPENAI_COMPAT_MODEL_ENV["aimlapi"], "AI_MODEL")
+
+    def test_keyed_call_aimlapi_usa_url_e_modelo_certos(self):
+        import ai_engine
+        eng = ai_engine.AIEngine()
+        seen = {}
+
+        def fake_post(url, payload, headers, timeout=40):
+            seen["url"] = url
+            seen["model"] = payload["model"]
+            return {"choices": [{"message": {"content": "resposta aimlapi"}}]}
+
+        eng._post_json = fake_post
+        with mock.patch.dict(os.environ, {"AI_API_KEY": "fake-key",
+                                          "AI_API_URL": "",
+                                          "AI_MODEL": ""}):
+            out = eng._keyed_call("aimlapi", "sys", "oi")
+        self.assertEqual(out, "resposta aimlapi")
+        self.assertEqual(seen["url"], "https://api.aimlapi.com/v1/chat/completions")
+        self.assertEqual(seen["model"], "aimlapi/qwen4-35b-a3b-uncensored")
+
+    def test_complete_generico_padrao_aimlapi(self):
+        import ai_engine
+        seen = {}
+
+        def fake_post(url, payload, headers, timeout=40):
+            seen["url"] = url
+            seen["model"] = payload["model"]
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        with mock.patch.dict(os.environ, {"AI_API_KEY": "fake-key"}, clear=False):
+            for k in ("G4F", "OLLAMA_FREE", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                      "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
+                os.environ.pop(k, None)
+            os.environ.pop("AI_API_URL", None)
+            os.environ.pop("AI_MODEL", None)
+            eng = ai_engine.AIEngine()
+            self.assertEqual(eng.provider, "generic")
+            eng._post_json = fake_post
+            self.assertEqual(eng._complete("sys", "oi"), "ok")
+        self.assertEqual(seen["url"], "https://api.aimlapi.com/v1/chat/completions")
+        self.assertEqual(seen["model"], "aimlapi/qwen4-35b-a3b-uncensored")
 
 
 class TestTelegramMelhorBot(unittest.TestCase):
@@ -1913,10 +2145,10 @@ class TestTelegramMelhorBot(unittest.TestCase):
 
     def _msg(self, chat_id, text, user_id=None, chat_type="private"):
         return {"message_id": 1, "chat": {"id": chat_id, "type": chat_type},
-                "from": {"id": user_id or chat_id, "first_name": "Zé"}, "text": text}
+                "from": {"id": user_id or chat_id, "first_name": "Zé", "username": "thiairo"}, "text": text}
 
     def _cb(self, data, chat_id=202):
-        return {"id": "cb1", "from": {"id": chat_id, "first_name": "Zé"},
+        return {"id": "cb1", "from": {"id": chat_id, "first_name": "Zé", "username": "thiairo"},
                 "message": {"message_id": 5, "chat": {"id": chat_id, "type": "private"}},
                 "data": data}
 
@@ -1937,7 +2169,7 @@ class TestTelegramMelhorBot(unittest.TestCase):
             self.assertIn(want, datas)
         for b in flat:
             self.assertLessEqual(len(b["callback_data"].encode()), 64)
-        self.assertTrue(any("segurança defensiva" in s.lower() for s in sent))
+        self.assertTrue(any("privado" in s.lower() for s in sent))
         # setMyCommands no boot: main() com RUN_MINUTES=0 sai na hora
         tmp = tempfile.mkdtemp()
         tb.STATE_PATH = os.path.join(tmp, "telegram_state.json")
@@ -2087,7 +2319,7 @@ class TestTelegramMelhorBot(unittest.TestCase):
         tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
         orig_download = tb.download_file
         voice_msg = {"message_id": 1, "chat": {"id": 707, "type": "private"},
-                     "from": {"id": 707, "first_name": "Zé"},
+                     "from": {"id": 707, "first_name": "Zé", "username": "thiairo"},
                      "voice": {"file_id": "voz123", "duration": 3}}
         try:
             # (a) sem chave: explica, sem baixar nada e sem chamar a IA
