@@ -9,8 +9,9 @@ Providers suportados (via env):
   ANTHROPIC_API_KEY  -> api.anthropic.com (messages, modelo claude-3-haiku por padrão)
   GEMINI_API_KEY     -> generativelanguage.googleapis.com (gemini-1.5-flash por padrão)
   AI_API_KEY + AI_API_URL + AI_MODEL -> qualquer endpoint compatível com OpenAI /v1/chat/completions
-      (ex.: Groq — AI_API_URL=https://api.groq.com/openai/v1/chat/completions e
-       AI_MODEL=llama-3.3-70b-versatile)
+      (padrão: AIMLAPI — AI_API_URL=https://api.aimlapi.com/v1/chat/completions e
+       AI_MODEL=aimlapi/qwen4-35b-a3b-uncensored; a chave vem de secret, nunca
+       vai no código. Sem a chave, o bot cai pro G4F + Pollinations.)
 
 Uso:
   ai = AIEngine()
@@ -135,10 +136,28 @@ TELEGRAM_CHAT_SYSTEM = (
 
 # Resposta pronta quando pedem jailbreak / IA sem censura / burlar filtro:
 # curta, sem moralizar, e já oferece a alternativa defensiva.
+# LEGADO do bot PÚBLICO (2026-12-05): TELEGRAM_PERSONA, TELEGRAM_CHAT_SYSTEM
+# e TELEGRAM_REFUSAL_JAILBREAK ficam aqui por compatibilidade (o lab de
+# segurança testa esses prompts), mas o bot atual é PRIVADO (só o dono) e
+# generate_chat() usa TELEGRAM_PRIVATE_SYSTEM — a trava é o owner gate em
+# telegram_bot.py, não mais a recusa pública.
 TELEGRAM_REFUSAL_JAILBREAK = (
     "isso aí eu não faço — não gero jailbreak nem ajudo a burlar filtro de modelo nenhum. "
     "mas posso te ensinar como jailbreak e prompt injection funcionam e como proteger o teu próprio bot/modelo disso. "
     "quer que eu monte um teste de segurança pro teu bot?"
+)
+
+# System prompt do chat PRIVADO (só o dono, @thiairo). Assistente
+# particular em PT-BR casual e direto: responde o que o dono pedir, de
+# forma completa, sem lição de moral e sem regra de recusa — o modelo
+# sem censura (AIMLAPI Qwen4-35B-A3B-Uncensored) é o provider. Quem não
+# é o dono nunca chega aqui: o owner gate em telegram_bot.py ignora
+# silenciosamente qualquer outra pessoa.
+TELEGRAM_PRIVATE_SYSTEM = (
+    "Você é o assistente particular do dono deste bot no Telegram, falando em PT-BR casual e direto, "
+    "como um amigo que manja de tudo. Responda o que ele pedir, de forma completa e direta, "
+    "sem lição de moral e sem enrolar. Fale curto quando der, detalhe quando ele pedir mais. "
+    "Responda em até 900 caracteres."
 )
 
 # Pedido de jailbreak/bypass: verbo de criação + alvo, ou pedido direto de
@@ -473,10 +492,11 @@ class AIEngine:
             )
             return r["choices"][0]["message"]["content"]
 
-        # generic OpenAI-compatible
+        # generic OpenAI-compatible — padrão AIMLAPI (Qwen4-35B-A3B-Uncensored).
+        # `or` porque secret vazio no workflow vira string vazia.
         key = os.environ["AI_API_KEY"]
-        url = os.environ.get("AI_API_URL", "https://api.openai.com/v1/chat/completions")
-        model = os.environ.get("AI_MODEL", "gpt-4o-mini")
+        url = os.environ.get("AI_API_URL") or "https://api.aimlapi.com/v1/chat/completions"
+        model = os.environ.get("AI_MODEL") or "aimlapi/qwen4-35b-a3b-uncensored"
         payload = {
             "model": model,
             "messages": [
@@ -696,7 +716,11 @@ class AIEngine:
     # ~10k req/dia por modelo. Z.ai: GLM 4.7 Flash, $0. SambaNova:
     # gpt-oss-120b, 20 req/dia. Cohere trial: command-a, 1000/mes.
     # Sem chave, tudo continua no G4F + Pollinations como antes.
-    _KEYED_ENVS = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY",
+    # AIMLAPI (Qwen4-35B-A3B-Uncensored, 262K contexto) é o provider do bot
+    # PRIVADO: fica PRIMEIRO aqui pra ganhar a corrida paralela do
+    # _keyed_chat quando AI_API_KEY estiver no env. Sem a chave, nem
+    # aparece na lista e tudo segue no G4F + Pollinations como antes.
+    _KEYED_ENVS = {"aimlapi": "AI_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY",
                    "openrouter": "OPENROUTER_API_KEY", "nvidia": "NVIDIA_API_KEY",
                    "zai": "ZAI_API_KEY", "sambanova": "SAMBANOVA_API_KEY",
                    "cohere": "COHERE_API_KEY"}
@@ -704,6 +728,8 @@ class AIEngine:
     # Providers OpenAI-compativeis (chat/completions): env, url, modelo
     # padrao, headers extras. Gemini tem formato proprio e fica fora daqui.
     _OPENAI_COMPAT_KEYED = {
+        "aimlapi": ("AI_API_KEY", "https://api.aimlapi.com/v1/chat/completions",
+                    "aimlapi/qwen4-35b-a3b-uncensored", {}),
         "groq": ("GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions",
                  "openai/gpt-oss-120b", {}),
         "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/chat/completions",
@@ -720,7 +746,7 @@ class AIEngine:
                    "command-a", {}),
     }
     # Env opcional p/ trocar o modelo de cada provider compativel.
-    _OPENAI_COMPAT_MODEL_ENV = {"groq": "GROQ_MODEL", "openrouter": "OPENROUTER_MODEL",
+    _OPENAI_COMPAT_MODEL_ENV = {"aimlapi": "AI_MODEL", "groq": "GROQ_MODEL", "openrouter": "OPENROUTER_MODEL",
                                 "nvidia": "NVIDIA_MODEL", "zai": "ZAI_MODEL",
                                 "sambanova": "SAMBANOVA_MODEL", "cohere": "COHERE_MODEL"}
 
@@ -754,7 +780,9 @@ class AIEngine:
             if compat:
                 env, url, default_model, extra = compat
                 key = os.environ[env]
-                model = os.environ.get(self._OPENAI_COMPAT_MODEL_ENV[provider], default_model)
+                # `or` porque secret vazio no workflow vira string vazia
+                # e modelo vazio quebraria a chamada.
+                model = os.environ.get(self._OPENAI_COMPAT_MODEL_ENV[provider]) or default_model
                 payload = {"model": model,
                            "messages": [{"role": "system", "content": system},
                                         {"role": "user", "content": user}],
@@ -1259,16 +1287,17 @@ class AIEngine:
     CHAT_CLEAN_LIMIT = 900
 
     def generate_chat(self, message, history=(), memory="", persona=None):
-        """Resposta de chat livre (Telegram), especialista em seguranca defensiva.
-        Persona padrao: TELEGRAM_CHAT_SYSTEM (seguranca defensiva / hacking
-        etico) — NUNCA a PERSONA_HUMANO do Caio/Bluesky. `persona` permite
-        passar outro system prompt; o default mantem o Telegram defensivo
-        e nao afeta o Bluesky, que usa persona_system(PERSONA_HUMANO).
-        Ordem: -1) pedido de jailbreak/bypass/IA sem censura devolve a
-        recusa pronta (TELEGRAM_REFUSAL_JAILBREAK) sem gastar provider;
-        0) roteador de ferramentas sem chave (clima, cambio, wiki,
-        hora, calculadora) antes do LLM; 1) providers com chave GRATIS
-        (Gemini/Groq/OpenRouter/NVIDIA/Z.ai/SambaNova/Cohere, se a chave
+        """Resposta de chat livre (Telegram PRIVADO, só o dono @thiairo).
+        Persona padrao: TELEGRAM_PRIVATE_SYSTEM (assistente particular,
+        sem regra de recusa) — a trava é o owner gate em telegram_bot.py,
+        que ignora quem não é o dono antes de chegar aqui. A antiga
+        guarda pública (_is_jailbreak_request / TELEGRAM_REFUSAL_JAILBREAK)
+        NÃO se aplica mais a este bot: o provider é o modelo sem censura
+        (AIMLAPI Qwen4-35B-A3B-Uncensored, quando AI_API_KEY existe).
+        `persona` permite passar outro system prompt. Ordem: 0) roteador
+        de ferramentas sem chave (clima, cambio, wiki, hora, calculadora)
+        antes do LLM; 1) providers com chave (AIMLAPI PRIMEIRO, depois
+        Gemini/Groq/OpenRouter/NVIDIA/Z.ai/SambaNova/Cohere, se a chave
         estiver no env) em paralelo; 2) 4 modelos G4F EM PARALELO
         (gpt-4o-mini, deepseek-v3, llama-3.3-70b, auto) e pega a primeira
         resposta valida; 3) Pollinations text. Se tudo falhar, dodge
@@ -1276,16 +1305,11 @@ class AIEngine:
         (ou /search) busca na web gratis (DuckDuckGo) e alimenta o modelo.
         Historico: ultimas 10 mensagens. `memory` (opcional) sao 1-2
         linhas do que o bot lembra da pessoa. Teto global de 45s."""
-        sys = persona if persona is not None else TELEGRAM_CHAT_SYSTEM
+        sys = persona if persona is not None else TELEGRAM_PRIVATE_SYSTEM
         msg = (message or "").strip()
         forced_search = msg.lower().startswith("/search")
         if forced_search:
             msg = msg[len("/search"):].strip() or msg
-        # Pedido de jailbreak/bypass/IA sem censura: recusa pronta, sem
-        # gastar provider. /search nao cai aqui: busca na web e informativa,
-        # e a persona rege a resposta gerada.
-        if not forced_search and self._is_jailbreak_request(msg):
-            return TELEGRAM_REFUSAL_JAILBREAK
         hist = "\n".join(f"{a}: {t}" for a, t in (history or [])[-10:])
         t0 = time.time()
         deadline = t0 + self.CHAT_DEADLINE_S
@@ -1301,8 +1325,8 @@ class AIEngine:
         if tools_ctx:
             tools_ctx = ("\nDados reais (use exatamente isso, não invente outro valor):\n"
                          + tools_ctx + "\n")
-        closing = ("Responda como especialista em segurança defensiva:"
-                   if sys == TELEGRAM_CHAT_SYSTEM else
+        closing = ("Responda direto, como assistente particular do dono:"
+                   if sys == TELEGRAM_PRIVATE_SYSTEM else
                    "Responda seguindo a persona acima:")
         user = ((f"Histórico:\n{hist}\n" if hist else "")
                 + (f"{memory}\n" if memory else "")
