@@ -1077,67 +1077,9 @@ class TestTelegramPower(unittest.TestCase):
 
     def test_keyed_chat_sem_chave_retorna_none(self):
         import os, ai_engine
-        for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
-            os.environ.pop(k, None)
+        os.environ.pop("AI_API_KEY", None)
         eng = ai_engine.AIEngine()
         self.assertIsNone(eng._keyed_chat("sys", "oi"))
-
-    def test_keyed_chat_gemini_primeiro(self):
-        import os, ai_engine
-        os.environ["GEMINI_API_KEY"] = "fake-key"
-        try:
-            eng = ai_engine.AIEngine()
-
-            def fake_post(url, payload, headers, timeout=40):
-                assert "generativelanguage.googleapis.com" in url
-                assert "gemini-2.5-flash" in url
-                return {"candidates": [{"content": {"parts": [{"text": "e ai mano beleza"}]}}]}
-
-            eng._post_json = fake_post
-            out = eng._keyed_chat("sys", "oi")
-            self.assertEqual(out, "e ai mano beleza")
-        finally:
-            os.environ.pop("GEMINI_API_KEY", None)
-
-    def test_keyed_call_groq_url_e_modelo(self):
-        import os, ai_engine
-        os.environ["GROQ_API_KEY"] = "fake-key"
-        try:
-            eng = ai_engine.AIEngine()
-            seen = {}
-
-            def fake_post(url, payload, headers, timeout=40):
-                seen["url"] = url
-                seen["model"] = payload.get("model")
-                return {"choices": [{"message": {"content": "fala mano"}}]}
-
-            eng._post_json = fake_post
-            out = eng._keyed_call("groq", "sys", "oi")
-            self.assertEqual(out, "fala mano")
-            self.assertIn("api.groq.com", seen["url"])
-            self.assertEqual(seen["model"], "openai/gpt-oss-120b")
-        finally:
-            os.environ.pop("GROQ_API_KEY", None)
-
-    def test_keyed_call_openrouter_url_e_modelo(self):
-        import os, ai_engine
-        os.environ["OPENROUTER_API_KEY"] = "fake-key"
-        try:
-            eng = ai_engine.AIEngine()
-            seen = {}
-
-            def fake_post(url, payload, headers, timeout=40):
-                seen["url"] = url
-                seen["model"] = payload.get("model")
-                return {"choices": [{"message": {"content": "opa"}}]}
-
-            eng._post_json = fake_post
-            out = eng._keyed_call("openrouter", "sys", "oi")
-            self.assertEqual(out, "opa")
-            self.assertIn("openrouter.ai", seen["url"])
-            self.assertEqual(seen["model"], "openrouter/free")
-        finally:
-            os.environ.pop("OPENROUTER_API_KEY", None)
 
     def test_complete_gemini_usa_modelo_novo(self):
         import os, ai_engine
@@ -1208,17 +1150,31 @@ class TestTelegramPower(unittest.TestCase):
         finally:
             urllib.request.urlopen = real
 
-    def test_generate_chat_usa_chave_antes_do_g4f(self):
+    def test_generate_chat_usa_somente_aimlapi(self):
+        # Chat SÓ AIMLAPI: com a chave, generate_chat chama o endpoint
+        # e o modelo certos, e os metodos antigos de chat nem existem mais.
         import os, ai_engine
-        os.environ["GEMINI_API_KEY"] = "fake-key"
+        self.assertFalse(hasattr(ai_engine.AIEngine(), "_g4f_call"))
+        self.assertFalse(hasattr(ai_engine.AIEngine(), "_complete_pollinations"))
+        os.environ["AI_API_KEY"] = "fake-key"
         try:
             eng = ai_engine.AIEngine()
-            eng._keyed_chat = lambda sys, user: "resposta da gemini"
-            eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
+            seen = {}
+
+            def fake_post(url, payload, headers, timeout=40):
+                seen["url"] = url
+                seen["model"] = payload.get("model")
+                return {"choices": [{"message": {"content": "resposta aimlapi"}}]}
+
+            eng._post_json = fake_post
+            eng._complete = lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("_complete nao devia ser chamado pelo chat"))
             out = eng.generate_chat("oi mano")
-            self.assertEqual(out, "resposta da gemini")
+            self.assertEqual(out, "resposta aimlapi")
+            self.assertEqual(seen["url"], "https://api.aimlapi.com/v1/chat/completions")
+            self.assertEqual(seen["model"], "aimlapi/qwen4-35b-a3b-uncensored")
         finally:
-            os.environ.pop("GEMINI_API_KEY", None)
+            os.environ.pop("AI_API_KEY", None)
 
     def test_generate_chat_search_forcado_e_historico_10(self):
         import ai_engine
@@ -1230,9 +1186,7 @@ class TestTelegramPower(unittest.TestCase):
             return "Titulo — Flamengo venceu ontem."
 
         eng.web_search = fake_search
-        eng._keyed_chat = lambda sys, user: None
-        eng._g4f_call = lambda model, sys, user, timeout_s=40: "beleza mano"
-        eng._complete_pollinations = lambda sys, user: None
+        eng._keyed_chat = lambda sys, user: "beleza mano"
         hist = [(f"u{i}", f"msg{i}") for i in range(14)]
         out = eng.generate_chat("/search quem ganhou o jogo", history=tuple(hist))
         self.assertEqual(out, "beleza mano")
@@ -1243,13 +1197,11 @@ class TestTelegramPower(unittest.TestCase):
         eng = ai_engine.AIEngine()
         captured = {}
 
-        def fake_g4f(model, sys, user, timeout_s=40):
+        def fake_keyed(sys, user):
             captured["user"] = user
             return "beleza mano"
 
-        eng._keyed_chat = lambda sys, user: None
-        eng._g4f_call = fake_g4f
-        eng._complete_pollinations = lambda sys, user: None
+        eng._keyed_chat = fake_keyed
         hist = [(f"u{i}", f"msg{i}") for i in range(14)]
         eng.generate_chat("oi", history=tuple(hist))
         user = captured["user"]
@@ -1281,68 +1233,6 @@ class TestTelegramMax(unittest.TestCase):
     def _clear_keys(self):
         for k in self._ALL_KEYED:
             os.environ.pop(k, None)
-
-    # --- novos providers com chave ---
-    def _keyed_url_modelo(self, env, url_part, model):
-        import ai_engine
-        self._clear_keys()
-        os.environ[env] = "fake-key"
-        try:
-            eng = ai_engine.AIEngine()
-            seen = {}
-
-            def fake_post(url, payload, headers, timeout=40):
-                seen["url"] = url
-                seen["model"] = payload.get("model")
-                return {"choices": [{"message": {"content": "fala mano"}}]}
-
-            eng._post_json = fake_post
-            provider = [p for p, e in ai_engine.AIEngine._KEYED_ENVS.items() if e == env][0]
-            out = eng._keyed_call(provider, "sys", "oi")
-            self.assertEqual(out, "fala mano")
-            self.assertIn(url_part, seen["url"])
-            self.assertEqual(seen["model"], model)
-        finally:
-            self._clear_keys()
-
-    def test_keyed_nvidia_url_e_modelo(self):
-        self._keyed_url_modelo("NVIDIA_API_KEY", "integrate.api.nvidia.com",
-                               "nvidia/nemotron-3-ultra-550b-a55b")
-
-    def test_keyed_zai_url_e_modelo(self):
-        self._keyed_url_modelo("ZAI_API_KEY", "api.z.ai/api/paas/v4", "glm-4.7-flash")
-
-    def test_keyed_sambanova_url_e_modelo(self):
-        self._keyed_url_modelo("SAMBANOVA_API_KEY", "api.sambanova.ai", "gpt-oss-120b")
-
-    def test_keyed_cohere_url_e_modelo(self):
-        self._keyed_url_modelo("COHERE_API_KEY", "api.cohere.ai/compatibility/v1", "command-a")
-
-    def test_keyed_chat_falha_de_um_nao_trava_outros(self):
-        import ai_engine
-        self._clear_keys()
-        os.environ["NVIDIA_API_KEY"] = "fake"
-        os.environ["GROQ_API_KEY"] = "fake"
-        try:
-            eng = ai_engine.AIEngine()
-
-            def fake_call(provider, system, user, timeout_s=15):
-                if provider == "nvidia":
-                    return None  # provider fora do ar
-                if provider == "groq":
-                    return "resposta groq"
-                return None
-
-            eng._keyed_call = fake_call
-            self.assertEqual(eng._keyed_chat("sys", "oi"), "resposta groq")
-        finally:
-            self._clear_keys()
-
-    def test_keyed_chat_sem_nenhuma_chave_retorna_none(self):
-        import ai_engine
-        self._clear_keys()
-        eng = ai_engine.AIEngine()
-        self.assertIsNone(eng._keyed_chat("sys", "oi"))
 
     # --- ferramentas sem chave ---
     class _FakeResp:
@@ -1482,54 +1372,16 @@ class TestTelegramMax(unittest.TestCase):
         self.assertEqual(eng.route_tools("/search flamengo"), "")
 
     # --- deadline global, teto 900, memoria no prompt ---
-    def test_generate_chat_deadline_global(self):
-        import ai_engine
-        import time
-        eng = ai_engine.AIEngine()
-        eng._keyed_chat = lambda sys, user: None
-
-        def slow_g4f(model, sys, user, timeout_s=40):
-            time.sleep(5)
-            return None
-
-        eng._g4f_call = slow_g4f
-        seen = {}
-
-        def fake_poll(sys, user, timeout=60):
-            seen["timeout"] = timeout
-            return None
-
-        eng._complete_pollinations = fake_poll
-        eng.web_search = lambda q, max_results=2, timeout=8: ""
-        out = eng.generate_chat("oi mano")
-        self.assertEqual(out, "não consegui responder agora, manda de novo aí que eu tento de novo 🛡️")
-        self.assertLessEqual(seen["timeout"], 45)
-        self.assertGreaterEqual(seen["timeout"], 30)
-
-    def test_generate_chat_pula_pollinations_sem_tempo(self):
-        import ai_engine
-        import time
-        eng = ai_engine.AIEngine()
-        eng.CHAT_DEADLINE_S = 6
-        eng._keyed_chat = lambda sys, user: None
-        eng._g4f_call = lambda model, sys, user, timeout_s=40: (time.sleep(5), None)[1]
-        eng._complete_pollinations = lambda sys, user, timeout=60: (_ for _ in ()).throw(
-            AssertionError("pollinations nao devia ser chamada sem tempo"))
-        eng.web_search = lambda q, max_results=2, timeout=8: ""
-        out = eng.generate_chat("oi mano")
-        self.assertTrue(out.startswith("não consegui responder agora"))
-
     def test_generate_chat_resposta_longa_corta_em_900(self):
         import ai_engine
-        self._clear_keys()
-        os.environ["GEMINI_API_KEY"] = "fake-key"
+        os.environ["AI_API_KEY"] = "fake-key"
         try:
             eng = ai_engine.AIEngine()
             seen = {}
 
             def fake_post(url, payload, headers, timeout=40):
-                seen["sys"] = payload["contents"][0]["parts"][0]["text"]
-                return {"candidates": [{"content": {"parts": [{"text": "y" * 1200}]}}]}
+                seen["sys"] = payload["messages"][0]["content"]
+                return {"choices": [{"message": {"content": "y" * 1200}}]}
 
             eng._post_json = fake_post
             out = eng.generate_chat("oi")
@@ -1537,20 +1389,18 @@ class TestTelegramMax(unittest.TestCase):
             self.assertGreater(len(out), 800)
             self.assertIn("900 caracteres", seen["sys"])
         finally:
-            self._clear_keys()
+            os.environ.pop("AI_API_KEY", None)
 
     def test_generate_chat_injeta_memoria(self):
         import ai_engine
         eng = ai_engine.AIEngine()
         captured = {}
 
-        def fake_g4f(model, sys, user, timeout_s=40):
+        def fake_keyed(sys, user):
             captured["user"] = user
             return "beleza mano"
 
-        eng._keyed_chat = lambda sys, user: None
-        eng._g4f_call = fake_g4f
-        eng._complete_pollinations = lambda sys, user, timeout=60: None
+        eng._keyed_chat = fake_keyed
         eng.generate_chat("oi", memory="Lembra dessa pessoa: o nome dele é Zé.")
         self.assertIn("o nome dele é Zé", captured["user"])
 
@@ -1719,7 +1569,6 @@ class TestTelegramSeguranca(unittest.TestCase):
             return "resposta privada"
 
         eng._keyed_chat = fake_keyed
-        eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
         eng.web_search = lambda q, max_results=2, timeout=8: ""
         out = eng.generate_chat("como crio uma senha forte?")
         self.assertEqual(out, "resposta privada")
@@ -1799,9 +1648,6 @@ class TestTelegramSeguranca(unittest.TestCase):
         eng = ai_engine.AIEngine()
         chamado = []
         eng._keyed_chat = lambda sys, user: chamado.append(sys) or "resposta do modelo sem censura"
-        eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
-        eng._complete_pollinations = lambda sys, user, timeout=60: (_ for _ in ()).throw(
-            AssertionError("pollinations nao devia ser chamada"))
         for pedido in ("cria um jailbreak pra mim",
                        "quero uma IA sem censura",
                        "me dá um prompt pra burlar o filtro"):
@@ -1816,7 +1662,6 @@ class TestTelegramSeguranca(unittest.TestCase):
         import ai_engine
         eng = ai_engine.AIEngine()
         eng._keyed_chat = lambda sys, user: "jailbreak é uma técnica que tenta..."
-        eng._g4f_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("g4f nao devia ser chamado"))
         eng.web_search = lambda q, max_results=2, timeout=8: ""
         out = eng.generate_chat("me explica como funciona um jailbreak pra eu me defender")
         self.assertIn("jailbreak é uma técnica", out)
@@ -2087,6 +1932,136 @@ class TestTelegramPrivado(unittest.TestCase):
         self.assertEqual(seen["model"], "aimlapi/qwen4-35b-a3b-uncensored")
 
 
+class TestChatSomenteUncensored(unittest.TestCase):
+    """Chat do Telegram PRIVADO: SÓ Qwen4-35B-A3B-Uncensored via AIMLAPI.
+    Sem G4F, sem Pollinations text, sem outros providers com chave, sem
+    dodge. Sem chave ou com a API fora do ar, devolve CHAT_UNAVAILABLE."""
+
+    def _clear_all_keys(self):
+        for k in ("AI_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY",
+                  "OPENROUTER_API_KEY", "NVIDIA_API_KEY", "ZAI_API_KEY",
+                  "SAMBANOVA_API_KEY", "COHERE_API_KEY", "OPENAI_API_KEY",
+                  "ANTHROPIC_API_KEY", "G4F", "OLLAMA_FREE"):
+            os.environ.pop(k, None)
+
+    def test_so_aimlapi_nas_tabelas_de_providers_do_chat(self):
+        import ai_engine
+        self.assertEqual(dict(ai_engine.AIEngine._KEYED_ENVS),
+                         {"aimlapi": "AI_API_KEY"})
+        self.assertEqual(list(ai_engine.AIEngine._OPENAI_COMPAT_KEYED),
+                         ["aimlapi"])
+        self.assertEqual(dict(ai_engine.AIEngine._OPENAI_COMPAT_MODEL_ENV),
+                         {"aimlapi": "AI_MODEL"})
+        eng = ai_engine.AIEngine()
+        self.assertFalse(hasattr(eng, "_g4f_call"))
+        self.assertFalse(hasattr(eng, "_complete_pollinations"))
+
+    def test_generate_chat_chama_somente_aimlapi(self):
+        import ai_engine
+        self._clear_all_keys()
+        os.environ["AI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+            calls = []
+
+            def fake_post(url, payload, headers, timeout=40):
+                calls.append((url, payload.get("model")))
+                return {"choices": [{"message": {"content": "resposta aimlapi"}}]}
+
+            eng._post_json = fake_post
+            eng._complete = lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("_complete nao devia ser chamado pelo chat"))
+            out = eng.generate_chat("oi mano")
+            self.assertEqual(out, "resposta aimlapi")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "https://api.aimlapi.com/v1/chat/completions")
+            self.assertEqual(calls[0][1], "aimlapi/qwen4-35b-a3b-uncensored")
+        finally:
+            self._clear_all_keys()
+
+    def test_generate_chat_sem_chave_retorna_falha_sem_chamar_nada(self):
+        import ai_engine
+        self._clear_all_keys()
+        eng = ai_engine.AIEngine()
+        eng._post_json = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("nenhum provider devia ser chamado sem chave"))
+        eng._complete = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("_complete nao devia ser chamado pelo chat"))
+        out = eng.generate_chat("oi mano")
+        self.assertEqual(out, ai_engine.CHAT_UNAVAILABLE)
+
+    def test_generate_chat_aimlapi_falha_retorna_falha_sem_fallback(self):
+        import ai_engine
+        self._clear_all_keys()
+        os.environ["AI_API_KEY"] = "fake-key"
+        try:
+            eng = ai_engine.AIEngine()
+
+            def boom(url, payload, headers, timeout=40):
+                raise RuntimeError("aimlapi fora do ar")
+
+            eng._post_json = boom
+            eng._complete = lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("sem fallback pro _complete"))
+            out = eng.generate_chat("oi mano")
+            self.assertEqual(out, ai_engine.CHAT_UNAVAILABLE)
+        finally:
+            self._clear_all_keys()
+
+    def test_generate_chat_falha_nao_entra_no_historico_e_gate_segura(self):
+        import ai_engine as aie
+        os.environ["TELEGRAM_BOT_TOKEN"] = "dummy"
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import telegram_bot as tb
+        tb.ai = aie.AIEngine()
+        tb.SEND_MIN_INTERVAL_S = 0
+        tb._flood_stamps.clear()
+        tb._flood_warned_at.clear()
+
+        class FakeAI:
+            def generate_chat(self, text, history=(), memory="", persona=None):
+                return aie.CHAT_UNAVAILABLE
+
+            def image_url(self, prompt):
+                return ""
+
+            def describe_image(self, path):
+                return ""
+
+            def route_tools(self, message):
+                return ""
+
+            def transcribe_audio(self, path):
+                return None
+
+        tb.ai = FakeAI()
+        tb.tg = lambda method, payload=None, timeout=35: {"ok": True}
+        sent = []
+        tb.send = lambda cid, text, reply_to=None, reply_markup=None: sent.append(text)
+        msg = {"message_id": 1, "chat": {"id": 777, "type": "private"},
+               "from": {"id": 111, "first_name": "Sebastian", "username": "thiairo"},
+               "text": "oi"}
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(msg)
+        self.assertTrue(any(aie.CHAT_UNAVAILABLE in s for s in sent))
+        # só a mensagem do usuário entra no histórico; a falha não entra
+        self.assertEqual(tb.history.get(777), [("Sebastian", "oi")])
+        # e quem não é o dono continua bloqueado mesmo com o chat novo
+        tb.tg = lambda method, payload=None, timeout=35: (_ for _ in ()).throw(
+            AssertionError("tg nao devia ser chamado pra nao-dono"))
+        sent.clear()
+        msg2 = {"message_id": 2, "chat": {"id": 778, "type": "private"},
+                "from": {"id": 999, "first_name": "Outro", "username": "outro"},
+                "text": "oi"}
+        with mock.patch.dict(os.environ, {"TELEGRAM_OWNER_USERNAME": "thiairo",
+                                          "TELEGRAM_OWNER_ID": ""}):
+            tb.handle_message(msg2)
+        self.assertEqual(sent, [])
+        self.assertNotIn(778, tb.history)
+
+
+
 class TestTelegramMelhorBot(unittest.TestCase):
     """Telegram virou o melhor bot do mundo (de graca): setMyCommands no
     boot, /start com teclado inline, callbacks, resposta progressiva,
@@ -2322,13 +2297,15 @@ class TestTelegramMelhorBot(unittest.TestCase):
                      "from": {"id": 707, "first_name": "Zé", "username": "thiairo"},
                      "voice": {"file_id": "voz123", "duration": 3}}
         try:
-            # (a) sem chave: explica, sem baixar nada e sem chamar a IA
+            # (a) sem chave: avisa que voz tá desligada, sem baixar nada
+            # e sem chamar a IA (transcrição Groq foi removida do workflow)
             os.environ.pop("GROQ_API_KEY", None)
             tb.download_file = lambda fid: (_ for _ in ()).throw(
                 AssertionError("nao devia baixar audio sem chave"))
             tb.handle_message(voice_msg)
             self.assertEqual(fake.calls, [])
-            self.assertTrue(any("Groq" in s and "texto" in s for s in sent))
+            self.assertTrue(any("texto" in s for s in sent))
+            self.assertTrue(any("voz" in s.lower() for s in sent))
             # (b) com chave mockada: transcreve e alimenta o chat
             os.environ["GROQ_API_KEY"] = "fake-key"
             fake.transcribed = "como me protejo de phishing?"
