@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""telegram_bot.py — o bot do Telegram @minhasafadezasbot como IA
-especialista em seguranca defensiva / hacking etico, usando
-ai_engine.py (G4F gratis, sem key).
+"""telegram_bot.py — o bot do Telegram @minhasafadezasbot, PRIVADO e só
+do dono (@thiairo), usando ai_engine.py com o Qwen4-35B-A3B-Uncensored
+via AIMLAPI (API hospedada, sem arquivo GGUF local).
 
 Como funciona:
   - Long polling na API do Telegram (só stdlib, sem dependência nova):
@@ -12,17 +12,19 @@ Como funciona:
     e morre; o cron do GitHub + o gatilho do Muse disparam de novo, igual ao
     bot do Bluesky. Se a run morrer, o gatilho de 15 min dispara outra.
     Não é 24/7 numa run só — é run curta e repetida.
-  - A IA é a de segurança defensiva: ai_engine.AIEngine.generate_chat(),
-    que injeta TELEGRAM_CHAT_SYSTEM (especialista em segurança defensiva,
-    hacking ético) — NUNCA a PERSONA_HUMANO do Caio, que continua só no
-    Bluesky. O bot ensina a se proteger (phishing, prompt injection,
-    jailbreak, engenharia social, senha, golpe) e ajuda a testar a
-    segurança dos PRÓPRIOS modelos/bots do usuário. Ele NUNCA gera
-    prompt jailbreak funcional, nunca ajuda a criar IA sem censura e
-    nunca ajuda a burlar filtro ou sistema de ninguém: pedido assim
-    recebe recusa curta + oferta da alternativa defensiva.
+  - PRIVADO: só o dono fala com o bot. is_owner() confere o username
+    (TELEGRAM_OWNER_USERNAME, padrão "thiairo") e, se setado, o ID
+    numérico (TELEGRAM_OWNER_ID). Quem não é o dono é ignorado
+    silenciosamente — sem resposta, sem histórico, sem gastar provider.
+    Se nenhum dos dois estiver setado no env (secret ausente vira string
+    vazia no workflow), o gate fica aberto pra não quebrar o bot antes
+    do secret chegar; com pelo menos um setado, só o dono passa.
+  - A IA é o Qwen4-35B-A3B-Uncensored via AIMLAPI (OpenAI-compatível),
+    quando AI_API_KEY existe; sem a chave, cai pro G4F + Pollinations
+    como antes. NENHUM arquivo GGUF é baixado: o modelo de 23-60GB não
+    caberia no runner (~7GB de RAM).
   - No privado responde tudo. Em grupo só responde quando marcam
-    @minhasafadezasbot ou respondem uma mensagem dele.
+    @minhasafadezasbot ou respondem uma mensagem dele — e só pro dono.
   - Também 'vê' figurinha, GIF, vídeo e foto: baixa o arquivo, descreve
     com visão (ai_engine.describe_image) e reage ao conteúdo de verdade.
   - Voz: mensagem de voz é transcrita com Groq Whisper (grátis, só com a
@@ -36,6 +38,11 @@ Como funciona:
 
 Env:
   TELEGRAM_BOT_TOKEN (obrigatório, via secret do GitHub)
+  TELEGRAM_OWNER_USERNAME (padrão "thiairo", via secret do GitHub)
+  TELEGRAM_OWNER_ID (opcional, via secret do GitHub)
+  AI_API_KEY (opcional, via secret: sem ela, Qwen4 não responde e o bot
+    usa G4F + Pollinations)
+  AI_API_URL / AI_MODEL (opcional, via secret; padrão AIMLAPI + Qwen4)
   G4F=1 (IA grátis, igual ao bot do Bluesky)
   TG_RUN_MINUTES (padrão 110)
   GROQ_API_KEY (opcional, grátis: só habilita transcrição de voz)
@@ -60,6 +67,34 @@ import ai_engine as aie
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 RUN_MINUTES = float(os.environ.get("TG_RUN_MINUTES", "110"))
 API = f"https://api.telegram.org/bot{TOKEN}/" if TOKEN else ""
+
+# --- owner gate (bot PRIVADO) ---
+# Só o dono (@thiairo) fala com o bot. TELEGRAM_OWNER_USERNAME tem
+# padrão "thiairo" quando a variável nem existe no env; quando o
+# workflow passa o secret ausente, a variável chega vazia ("") e o
+# gate fica aberto (comportamento antigo) pra não quebrar o bot antes
+# do secret chegar. Com pelo menos um dos dois setado, só o dono passa.
+def _owner_config():
+    username = os.environ.get("TELEGRAM_OWNER_USERNAME", "thiairo").strip()
+    owner_id = os.environ.get("TELEGRAM_OWNER_ID", "").strip()
+    return username, owner_id
+
+
+def _norm_username(u):
+    return (u or "").strip().lstrip("@").lower()
+
+
+def is_owner(from_id=None, username=None):
+    """True só pro dono. Lê o env a cada chamada (pra teste e pra
+    secret que muda entre runs). Sem dono configurado, aberto."""
+    owner_username, owner_id = _owner_config()
+    if not owner_username and not owner_id:
+        return True
+    if owner_id and str(from_id) == owner_id:
+        return True
+    if owner_username and _norm_username(username) == _norm_username(owner_username):
+        return True
+    return False
 
 if not TOKEN:
     print("[!] Sem TELEGRAM_BOT_TOKEN (secret do GitHub).")
@@ -320,18 +355,12 @@ COMMANDS = [
 ]
 
 START_TEXT = (
-    "🛡️ e aí, eu sou a IA de segurança defensiva do @minhasafadezasbot. "
-    "eu ensino hacking ético e como se proteger: phishing, prompt injection, jailbreak, "
-    "engenharia social, senha, golpe — e ajudo a testar a segurança dos TEUS próprios bots e modelos.\n\n"
-    "manda tua dúvida aí. e lembra: eu não gero jailbreak nem ajudo a burlar filtro de ninguém — eu protejo, não ataco."
+    "🔒 e aí, eu sou o teu bot privado, @thiairo — só tu fala comigo aqui. "
+    "pode perguntar, pedir, falar do que tu quiser, manda aí."
 )
 
 HELP_TEXT = (
-    "🛡️ ajuda — IA de segurança defensiva\n\n"
-    "o que eu faço: explico como ataques funcionam "
-    "(phishing, prompt injection, jailbreak, engenharia social), ensino a se defender e ajudo a testar "
-    "a segurança dos teus próprios bots e modelos.\n\n"
-    "o que eu NÃO faço: não gero jailbreak, não crio IA sem censura e não ajudo a burlar filtro ou sistema de ninguém.\n\n"
+    "🔒 ajuda — bot privado (só o dono, @thiairo)\n\n"
     "comandos:\n"
     "/start — começar\n"
     "/help — esta ajuda\n"
@@ -397,8 +426,10 @@ def _uptime_str():
 def status_text():
     """NADA de segredo aqui: sem token, sem chave, sem quota."""
     provider = getattr(ai, "provider", None) or "fallback"
+    owner_username, _ = _owner_config()
     return (
-        "🛡️ status do bot\n"
+        "🔒 status do bot (privado)\n"
+        f"• dono: @{owner_username or 'não configurado'}\n"
         f"• online há {_uptime_str()}\n"
         f"• updates processados: {updates_processed}\n"
         f"• IA: {provider}\n"
@@ -646,7 +677,14 @@ def handle_message(msg):
         return
     user_id = (msg.get("from") or {}).get("id") or chat_id
     sender = (msg.get("from") or {}).get("first_name", "mano")
+    sender_username = (msg.get("from") or {}).get("username") or ""
     bot_name = "minhasafadezasbot"
+
+    # owner gate (bot PRIVADO): quem não é o dono é ignorado
+    # silenciosamente — sem resposta, sem histórico, sem gastar provider.
+    # Vale pro privado e pro grupo, antes de qualquer outra coisa.
+    if not is_owner(user_id, sender_username):
+        return
 
     # em grupo, só fala quando marcam ele ou respondem ele
     if chat_type in ("group", "supergroup"):
@@ -769,7 +807,7 @@ def handle_message(msg):
             chat_id,
             lambda: ai.generate_chat(text, history=tuple(hist[-10:]),
                                      memory=memory_line(chat_id),
-                                     persona=aie.TELEGRAM_CHAT_SYSTEM))
+                                     persona=aie.TELEGRAM_PRIVATE_SYSTEM))
     except Exception as e:
         print("  [ia erro]", e)
     if not reply:
@@ -778,7 +816,7 @@ def handle_message(msg):
     # se a resposta foi o dodge de fallback, nao entra no historico:
     # senao a recusa envenena o proximo turno e o modelo recusa de novo
     if not reply.startswith("não consegui responder agora"):
-        hist.append(("Segurança", reply))
+        hist.append(("Assistente", reply))
     _trim_history(hist)
     if get_modo(chat_id) == "curto":
         display, truncated = _truncate_curto(reply)
@@ -802,6 +840,11 @@ def handle_callback_query(cb):
     msg_id = msg.get("message_id")
     data = (cb.get("data") or "").strip()
     if not cb_id:
+        return
+    # owner gate (bot PRIVADO): botão de quem não é o dono é ignorado
+    # silenciosamente, sem nem responder o callback.
+    cb_from = cb.get("from") or {}
+    if not is_owner(cb_from.get("id"), cb_from.get("username")):
         return
     # responde SEMPRE, antes de qualquer trabalho — o Telegram exige.
     tg("answerCallbackQuery", {"callback_query_id": cb_id})
@@ -867,14 +910,14 @@ def handle_callback_query(cb):
                     lambda: ai.generate_chat(
                         "explica isso com mais detalhes e exemplos práticos: " + last["user"],
                         history=tuple(hist[-10:]), memory=memory_line(chat_id),
-                        persona=aie.TELEGRAM_CHAT_SYSTEM))
+                        persona=aie.TELEGRAM_PRIVATE_SYSTEM))
             except Exception as e:
                 print("  [ia erro]", e)
                 detalhada = ""
             if not detalhada:
                 send(chat_id, "não consegui detalhar agora, tenta de novo aí")
                 return
-            hist.append(("Segurança", detalhada))
+            hist.append(("Assistente", detalhada))
             _trim_history(hist)
             last_exchange[chat_id] = {"user": last["user"], "reply": detalhada,
                                       "message_id": None}
