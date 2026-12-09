@@ -19,17 +19,18 @@ Como funciona:
     Se nenhum dos dois estiver setado no env (secret ausente vira string
     vazia no workflow), o gate fica aberto pra não quebrar o bot antes
     do secret chegar; com pelo menos um setado, só o dono passa.
-  - A IA é o Qwen4-35B-A3B-Uncensored via AIMLAPI (OpenAI-compatível),
-    quando AI_API_KEY existe; sem a chave, cai pro G4F + Pollinations
-    como antes. NENHUM arquivo GGUF é baixado: o modelo de 23-60GB não
+  - A IA é SÓ o Qwen4-35B-A3B-Uncensored via AIMLAPI (OpenAI-compatível),
+    sem nenhum fallback: sem a chave, ou com a API fora do ar, o bot
+    avisa que o modelo tá indisponível em vez de responder com outro
+    modelo. NENHUM arquivo GGUF é baixado: o modelo de 23-60GB não
     caberia no runner (~7GB de RAM).
   - No privado responde tudo. Em grupo só responde quando marcam
     @minhasafadezasbot ou respondem uma mensagem dele — e só pro dono.
   - Também 'vê' figurinha, GIF, vídeo e foto: baixa o arquivo, descreve
     com visão (ai_engine.describe_image) e reage ao conteúdo de verdade.
-  - Voz: mensagem de voz é transcrita com Groq Whisper (grátis, só com a
-    chave GROQ_API_KEY que já existe no workflow); sem a chave, o bot
-    explica e segue em texto.
+  - Voz: transcrição de voz (Groq Whisper) está DESLIGADA — o workflow
+    não passa mais GROQ_API_KEY, porque o chat agora é só o Qwen4 via
+    AIMLAPI. Mensagem de voz recebe um aviso e o dono manda em texto.
   - Menu com botões inline, /modo curto|detalhado por usuário, /perfil,
     /ping, /status, anti-flood (máx 8 msgs/min por usuário, sem banir),
     resposta progressiva (placeholder editado), e persistência leve de
@@ -40,12 +41,10 @@ Env:
   TELEGRAM_BOT_TOKEN (obrigatório, via secret do GitHub)
   TELEGRAM_OWNER_USERNAME (padrão "thiairo", via secret do GitHub)
   TELEGRAM_OWNER_ID (opcional, via secret do GitHub)
-  AI_API_KEY (opcional, via secret: sem ela, Qwen4 não responde e o bot
-    usa G4F + Pollinations)
+  AI_API_KEY (obrigatório pro chat funcionar, via secret: sem ela o bot
+    avisa que o modelo tá indisponível em vez de responder)
   AI_API_URL / AI_MODEL (opcional, via secret; padrão AIMLAPI + Qwen4)
-  G4F=1 (IA grátis, igual ao bot do Bluesky)
   TG_RUN_MINUTES (padrão 110)
-  GROQ_API_KEY (opcional, grátis: só habilita transcrição de voz)
 """
 import json
 import os
@@ -101,7 +100,9 @@ if not TOKEN:
     sys.exit(1)
 
 ai = aie.AIEngine()
-print(f"[ia] provider={ai.provider} — {'IA pronta' if ai.available() else 'SEM provider de IA (fallback)'}")
+print("[ia] chat=SÓ Qwen4-35B-A3B-Uncensored via AIMLAPI — "
+      + ("chave presente" if os.environ.get("AI_API_KEY", "").strip()
+         else "SEM AI_API_KEY (o chat vai responder indisponível)"))
 
 START_TIME = time.time()
 updates_processed = 0
@@ -425,14 +426,13 @@ def _uptime_str():
 
 def status_text():
     """NADA de segredo aqui: sem token, sem chave, sem quota."""
-    provider = getattr(ai, "provider", None) or "fallback"
     owner_username, _ = _owner_config()
     return (
         "🔒 status do bot (privado)\n"
         f"• dono: @{owner_username or 'não configurado'}\n"
         f"• online há {_uptime_str()}\n"
         f"• updates processados: {updates_processed}\n"
-        f"• IA: {provider}\n"
+        f"• IA: Qwen4-35B-A3B-Uncensored (AIMLAPI, só)\n"
         f"• chats ativos nesta run: {len(history)}"
     )
 
@@ -639,8 +639,8 @@ def _handle_voice(msg, chat_id):
     voice = msg.get("voice") or {}
     if not os.environ.get("GROQ_API_KEY", "").strip():
         send(chat_id,
-             "pra transcrever voz eu preciso da chave gratuita da Groq — sem ela eu não consigo ouvir áudio 😅\n"
-             "manda em texto que funciona normal. (a chave é grátis, sem cartão: console.groq.com)",
+             "transcrição de voz tá desligada agora — o bot só usa o Qwen4 no chat 😅\n"
+             "manda em texto que funciona normal.",
              reply_to=msg.get("message_id"))
         return None
     transcribe = getattr(ai, "transcribe_audio", None)
@@ -813,9 +813,9 @@ def handle_message(msg):
     if not reply:
         reply = "minha IA bugou aqui, manda de novo aí que eu tento de novo"
     hist.append((sender, label or text))
-    # se a resposta foi o dodge de fallback, nao entra no historico:
-    # senao a recusa envenena o proximo turno e o modelo recusa de novo
-    if not reply.startswith("não consegui responder agora"):
+    # se a resposta foi a falha honesta (modelo indisponível), nao entra
+    # no historico: senao o erro envenena o proximo turno.
+    if reply != aie.CHAT_UNAVAILABLE:
         hist.append(("Assistente", reply))
     _trim_history(hist)
     if get_modo(chat_id) == "curto":
