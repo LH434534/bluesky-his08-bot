@@ -2,16 +2,17 @@
 # -*- coding: utf-8 -*-
 """ai_engine.py — camada de IA para o bot Bluesky (stdlib only).
 
-Providers suportados (via env):
-  G4F=1               -> xtekky/gpt4free (GitHub): GRÁTIS, sem key, model=auto multi-provedores
-  OLLAMA_FREE=1       -> OllamaFreeAPI (GitHub mfoud444/ollamafreeapi): GRÁTIS, sem key (instável)
-  OPENAI_API_KEY     -> api.openai.com (chat completions, modelo gpt-4o-mini por padrão)
-  ANTHROPIC_API_KEY  -> api.anthropic.com (messages, modelo claude-3-haiku por padrão)
-  GEMINI_API_KEY     -> generativelanguage.googleapis.com (gemini-1.5-flash por padrão)
-  AI_API_KEY + AI_API_URL + AI_MODEL -> qualquer endpoint compatível com OpenAI /v1/chat/completions
-      (padrão: AIMLAPI — AI_API_URL=https://api.aimlapi.com/v1/chat/completions e
-       AI_MODEL=aimlapi/qwen4-35b-a3b-uncensored; a chave vem de secret, nunca
-       vai no código. Sem a chave, o bot cai pro G4F + Pollinations.)
+CHAT DO TELEGRAM (privado, só o dono): SÓ o Qwen4-35B-A3B-Uncensored
+via AIMLAPI (OpenAI-compatível). Sem fallback pra G4F, Pollinations ou
+outro provider com chave — se a AIMLAPI falhar ou não houver chave,
+generate_chat() devolve CHAT_UNAVAILABLE.
+  AI_API_KEY + AI_API_URL + AI_MODEL -> AIMLAPI (padrão:
+      AI_API_URL=https://api.aimlapi.com/v1/chat/completions e
+      AI_MODEL=aimlapi/qwen4-35b-a3b-uncensored; a chave vem de secret,
+      nunca vai no código.)
+Os geradores do Bluesky (generate_post/reply/...) continuam usando
+_complete() com o provider detectado (_detect_provider) — essa parte
+NÃO mudou e NÃO é o chat do Telegram.
 
 Uso:
   ai = AIEngine()
@@ -32,6 +33,12 @@ import urllib.error
 import bot_utils
 
 MAX_TRIES = 3
+
+# Chat do Telegram: SÓ este modelo, via API hospedada (sem GGUF local).
+AIMLAPI_URL_DEFAULT = "https://api.aimlapi.com/v1/chat/completions"
+AIMLAPI_MODEL_DEFAULT = "aimlapi/qwen4-35b-a3b-uncensored"
+# Resposta honesta quando o único provider do chat falha / não tem chave.
+CHAT_UNAVAILABLE = "o modelo sem censura tá indisponível agora, tenta de novo daqui a pouco"
 
 # Política oficial de automação do Bluesky (Developer Guidelines + Community Guidelines 10/2025)
 # Injetada em TODOS os geradores para a IA nunca parecer robô nem violar as regras da plataforma.
@@ -647,157 +654,49 @@ class AIEngine:
             return True
         return False
 
-    def _g4f_call(self, model, system, user, timeout_s=40):
-        """Uma chamada G4F com um modelo especifico (thread daemon, timeout).
-        Retorna o texto ou None. Usado pelo chat para tentar modelos menos
-        filtrados antes do 'auto' (que cai no GPT-4o e recusa roleplay)."""
-        try:
-            import g4f
-            from g4f.client import Client as G4FClient
-        except ImportError:
-            return None
-        try:
-            import types as _types
-            _prov = getattr(g4f, "Provider", None)
-            for _n in dir(_prov):
-                _p = getattr(_prov, _n, None)
-                if _n.startswith("_") or _p is None:
-                    continue
-                if isinstance(_p, (_types.ModuleType, type)) and not hasattr(_p, "working"):
-                    try: _p.working = True
-                    except Exception: pass
-        except Exception:
-            pass
-        import threading
-        box = {}
+    # --- chat do Telegram: SÓ AIMLAPI (Qwen4-35B-A3B-Uncensored) ---
+    # Não há mais outros providers com chave no caminho do chat: nem
+    # Gemini/Groq/OpenRouter/NVIDIA/Z.ai/SambaNova/Cohere, nem G4F,
+    # nem Pollinations text. Visão (_vision_call/_pollinations_vision)
+    # e imagem (image_url) continuam como estavam — não são chat.
+    _KEYED_ENVS = {"aimlapi": "AI_API_KEY"}
 
-        def _call():
-            try:
-                client = G4FClient()
-                resp = client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "system", "content": system},
-                              {"role": "user", "content": user}],
-                    web_search=False,
-                )
-                box["ok"] = resp.choices[0].message.content
-            except Exception as e:
-                box["err"] = e
-
-        t = threading.Thread(target=_call, daemon=True)
-        t.start()
-        t.join(timeout=timeout_s)
-        if t.is_alive():
-            print(f"  [ia] g4f timeout ({timeout_s}s) modelo={model}")
-            return None
-        if "err" in box:
-            print(f"  [ia] g4f falha modelo={model}:", type(box["err"]).__name__, str(box["err"])[:100])
-            return None
-        return box.get("ok")
-
-    def _complete_pollinations(self, system, user, timeout=60):
-        """Provedor gratis reserva (Pollinations text, sem key): se o G4F
-        recusar, tenta aqui. Retorna texto ou None."""
-        try:
-            import urllib.parse
-            prompt = f"{system}\n\n{user}"
-            url = ("https://text.pollinations.ai/"
-                   + urllib.parse.quote(prompt) + "?model=openai")
-            req = urllib.request.Request(url, headers={"User-Agent": "telegram-security-bot"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8", "ignore")
-        except Exception as e:
-            print("  [ia] pollinations falhou:", type(e).__name__, str(e)[:120])
-            return None
-
-    # --- providers com chave GRATUITA (opcional, sem cartao) ---
-    # Gemini (Google AI Studio). Groq: gpt-oss-120b, 1000 req/dia.
-    # OpenRouter :free: 50 req/dia. NVIDIA NIM: Nemotron 3 Ultra 550B,
-    # ~10k req/dia por modelo. Z.ai: GLM 4.7 Flash, $0. SambaNova:
-    # gpt-oss-120b, 20 req/dia. Cohere trial: command-a, 1000/mes.
-    # Sem chave, tudo continua no G4F + Pollinations como antes.
-    # AIMLAPI (Qwen4-35B-A3B-Uncensored, 262K contexto) é o provider do bot
-    # PRIVADO: fica PRIMEIRO aqui pra ganhar a corrida paralela do
-    # _keyed_chat quando AI_API_KEY estiver no env. Sem a chave, nem
-    # aparece na lista e tudo segue no G4F + Pollinations como antes.
-    _KEYED_ENVS = {"aimlapi": "AI_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY",
-                   "openrouter": "OPENROUTER_API_KEY", "nvidia": "NVIDIA_API_KEY",
-                   "zai": "ZAI_API_KEY", "sambanova": "SAMBANOVA_API_KEY",
-                   "cohere": "COHERE_API_KEY"}
-
-    # Providers OpenAI-compativeis (chat/completions): env, url, modelo
-    # padrao, headers extras. Gemini tem formato proprio e fica fora daqui.
+    # Provider OpenAI-compatível do chat: env, url, modelo padrão.
     _OPENAI_COMPAT_KEYED = {
         "aimlapi": ("AI_API_KEY", "https://api.aimlapi.com/v1/chat/completions",
                     "aimlapi/qwen4-35b-a3b-uncensored", {}),
-        "groq": ("GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions",
-                 "openai/gpt-oss-120b", {}),
-        "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/chat/completions",
-                       "openrouter/free",
-                       {"HTTP-Referer": "https://github.com/LH434534/bluesky-his08-bot",
-                        "X-Title": "Telegram Security Bot"}),
-        "nvidia": ("NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1/chat/completions",
-                   "nvidia/nemotron-3-ultra-550b-a55b", {}),
-        "zai": ("ZAI_API_KEY", "https://api.z.ai/api/paas/v4/chat/completions",
-                "glm-4.7-flash", {}),
-        "sambanova": ("SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1/chat/completions",
-                      "gpt-oss-120b", {}),
-        "cohere": ("COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions",
-                   "command-a", {}),
     }
-    # Env opcional p/ trocar o modelo de cada provider compativel.
-    _OPENAI_COMPAT_MODEL_ENV = {"aimlapi": "AI_MODEL", "groq": "GROQ_MODEL", "openrouter": "OPENROUTER_MODEL",
-                                "nvidia": "NVIDIA_MODEL", "zai": "ZAI_MODEL",
-                                "sambanova": "SAMBANOVA_MODEL", "cohere": "COHERE_MODEL"}
+    # Env opcional p/ trocar o modelo do provider do chat.
+    _OPENAI_COMPAT_MODEL_ENV = {"aimlapi": "AI_MODEL"}
 
     def _keyed_call(self, provider, system, user, timeout_s=15):
-        """Uma chamada num provider com chave gratuita. Texto ou None."""
+        """Uma chamada no ÚNICO provider do chat (AIMLAPI Qwen4
+        Uncensored). Qualquer outro provider retorna None: ele não
+        existe mais no caminho do chat. Texto ou None."""
+        if provider != "aimlapi":
+            return None
         try:
-            if provider == "gemini":
-                key = os.environ["GEMINI_API_KEY"]
-                model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-                payload = {
-                    "contents": [{"parts": [{"text": f"{system}\n\n{user}"}]}],
-                    "generationConfig": {"temperature": 0.9, "maxOutputTokens": 600},
-                }
-                r = self._post_json(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
-                    payload, {"Content-Type": "application/json"}, timeout=timeout_s)
-                return r["candidates"][0]["content"]["parts"][0]["text"]
-            if provider == "groq":
-                key = os.environ["GROQ_API_KEY"]
-                model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-                payload = {"model": model,
-                           "messages": [{"role": "system", "content": system},
-                                        {"role": "user", "content": user}],
-                           "temperature": 0.9, "max_tokens": 600}
-                r = self._post_json(
-                    "https://api.groq.com/openai/v1/chat/completions", payload,
-                    {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    timeout=timeout_s)
-                return r["choices"][0]["message"]["content"]
-            compat = self._OPENAI_COMPAT_KEYED.get(provider)
-            if compat:
-                env, url, default_model, extra = compat
-                key = os.environ[env]
-                # `or` porque secret vazio no workflow vira string vazia
-                # e modelo vazio quebraria a chamada.
-                model = os.environ.get(self._OPENAI_COMPAT_MODEL_ENV[provider]) or default_model
-                payload = {"model": model,
-                           "messages": [{"role": "system", "content": system},
-                                        {"role": "user", "content": user}],
-                           "temperature": 0.9, "max_tokens": 600}
-                headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-                headers.update(extra)
-                r = self._post_json(url, payload, headers, timeout=timeout_s)
-                return r["choices"][0]["message"]["content"]
+            key = os.environ["AI_API_KEY"]
+            # `or` porque secret vazio no workflow vira string vazia.
+            url = os.environ.get("AI_API_URL") or AIMLAPI_URL_DEFAULT
+            model = os.environ.get("AI_MODEL") or AIMLAPI_MODEL_DEFAULT
+            payload = {"model": model,
+                       "messages": [{"role": "system", "content": system},
+                                    {"role": "user", "content": user}],
+                       "temperature": 0.9, "max_tokens": 600}
+            r = self._post_json(url, payload,
+                                {"Authorization": f"Bearer {key}",
+                                 "Content-Type": "application/json"},
+                                timeout=timeout_s)
+            return r["choices"][0]["message"]["content"]
         except Exception as e:
-            print(f"  [ia] {provider} falhou:", type(e).__name__, str(e)[:100])
+            print(f"  [ia] aimlapi falhou:", type(e).__name__, str(e)[:100])
         return None
 
     def _keyed_chat(self, system, user, timeout_s=15):
-        """Tenta os providers com chave gratuita EM PARALELO e pega a
-        primeira resposta valida. None se nenhuma chave estiver no env."""
+        """Tenta o ÚNICO provider do chat (AIMLAPI Qwen4 Uncensored).
+        None se a chave não estiver no env ou se a chamada falhar —
+        não há fallback pra nenhum outro provider."""
         import threading, time as _time
         providers = [p for p, env in self._KEYED_ENVS.items()
                      if os.environ.get(env, "").strip()]
@@ -1280,8 +1179,9 @@ class AIEngine:
         return ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(p)
                 + f"?width={width}&height={height}&model=flux&nologo=true")
 
-    # Teto global de latencia do chat: o pior caso antigo somava ~107s
-    # (keyed 17s + G4F 30s + Pollinations 60s). Nenhuma resposta passa de 45s.
+    # Teto global de latencia do chat (legado: o pior caso antigo somava
+    # ~107s com keyed + G4F + Pollinations). Hoje o chat só chama a
+    # AIMLAPI (timeout 15s no _keyed_chat); o teto fica como guarda.
     CHAT_DEADLINE_S = 45
     # Teto de caracteres da resposta do chat (o Bluesky continua em 295).
     CHAT_CLEAN_LIMIT = 900
@@ -1293,26 +1193,21 @@ class AIEngine:
         que ignora quem não é o dono antes de chegar aqui. A antiga
         guarda pública (_is_jailbreak_request / TELEGRAM_REFUSAL_JAILBREAK)
         NÃO se aplica mais a este bot: o provider é o modelo sem censura
-        (AIMLAPI Qwen4-35B-A3B-Uncensored, quando AI_API_KEY existe).
+        (AIMLAPI Qwen4-35B-A3B-Uncensored).
         `persona` permite passar outro system prompt. Ordem: 0) roteador
         de ferramentas sem chave (clima, cambio, wiki, hora, calculadora)
-        antes do LLM; 1) providers com chave (AIMLAPI PRIMEIRO, depois
-        Gemini/Groq/OpenRouter/NVIDIA/Z.ai/SambaNova/Cohere, se a chave
-        estiver no env) em paralelo; 2) 4 modelos G4F EM PARALELO
-        (gpt-4o-mini, deepseek-v3, llama-3.3-70b, auto) e pega a primeira
-        resposta valida; 3) Pollinations text. Se tudo falhar, dodge
-        neutro, nunca a recusa do provedor. Pergunta factual/atual
-        (ou /search) busca na web gratis (DuckDuckGo) e alimenta o modelo.
+        e busca na web gratis (DuckDuckGo) alimentam o contexto — são
+        dados, não providers de chat; 1) SÓ a AIMLAPI (Qwen4 Uncensored).
+        NÃO há fallback: sem chave, com a API fora do ar ou com erro,
+        devolve CHAT_UNAVAILABLE em vez de responder com outro modelo.
         Historico: ultimas 10 mensagens. `memory` (opcional) sao 1-2
-        linhas do que o bot lembra da pessoa. Teto global de 45s."""
+        linhas do que o bot lembra da pessoa."""
         sys = persona if persona is not None else TELEGRAM_PRIVATE_SYSTEM
         msg = (message or "").strip()
         forced_search = msg.lower().startswith("/search")
         if forced_search:
             msg = msg[len("/search"):].strip() or msg
         hist = "\n".join(f"{a}: {t}" for a, t in (history or [])[-10:])
-        t0 = time.time()
-        deadline = t0 + self.CHAT_DEADLINE_S
         # 0) ferramentas sem chave (roteador por intencao) antes do LLM.
         # Se uma ferramenta respondeu o fato, nem gasta busca web.
         tools_ctx = self.route_tools(msg)
@@ -1332,48 +1227,11 @@ class AIEngine:
                 + (f"{memory}\n" if memory else "")
                 + tools_ctx + search_ctx
                 + f"A pessoa disse: \"{msg[:500]}\"\n" + closing)
-        import threading, time as _time
+        # 1) SÓ AIMLAPI. Sem G4F, sem Pollinations, sem outros keyed.
         keyed = self._keyed_chat(sys, user)
         if keyed:
             return keyed[:2000]
-        order = ("gpt-4o-mini", "deepseek-v3", "llama-3.3-70b", "auto")
-        timeouts = {"gpt-4o-mini": 20, "deepseek-v3": 20, "llama-3.3-70b": 20, "auto": 25}
-        got = {}
-
-        def _try(model):
-            try:
-                raw = self._g4f_call(model, sys, user, timeout_s=timeouts[model])
-            except Exception as e:
-                print("  [ia] falha:", type(e).__name__, str(e)[:120])
-                raw = None
-            text = self._clean(raw or "", limit=self.CHAT_CLEAN_LIMIT)
-            if text and len(text) >= 2 and not self._is_refusal(text):
-                got[model] = text
-            elif text and self._is_refusal(text):
-                print(f"  [ia] modelo {model} recusou")
-
-        threads = [threading.Thread(target=_try, args=(m,), daemon=True) for m in order]
-        for t in threads:
-            t.start()
-        g4f_deadline = min(deadline, _time.time() + 30)
-        while _time.time() < g4f_deadline:
-            for m in order:
-                if m in got:
-                    return got[m][:2000]
-            if not any(t.is_alive() for t in threads):
-                break
-            _time.sleep(0.3)
-        for m in order:
-            if m in got:
-                return got[m][:2000]
-        # Pollinations só com o tempo que sobrou do teto global de 45s.
-        remaining = deadline - _time.time()
-        if remaining >= 5:
-            alt = self._complete_pollinations(sys, user, timeout=int(remaining))
-            alt = self._clean(alt or "", limit=self.CHAT_CLEAN_LIMIT)
-            if alt and len(alt) >= 2 and not self._is_refusal(alt):
-                return alt[:2000]
-        return "não consegui responder agora, manda de novo aí que eu tento de novo 🛡️"
+        return CHAT_UNAVAILABLE
 
     def generate_bio(self, history=()):
         """Bio normal fixa do Caio. Não gera outra pra não perder a bio implantada."""
